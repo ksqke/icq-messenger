@@ -54,6 +54,16 @@ icq/
 Цели CMake: `icq_common` (static), `icq_server`, `icq_client`, `tests`.
 Qt6: Core, Network, Sql, Widgets, Test. C++17, `AUTOMOC`.
 
+## Сборка
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+Требуется CMake 3.21+ и Qt 6.5+.
+
 ## Этапы
 
 1. `common`: конверт, кодек, лимиты, коды ошибок, unit-тесты на частичные кадры.
