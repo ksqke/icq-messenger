@@ -33,3 +33,28 @@ target_link_libraries(tst_database
 )
 
 add_test(NAME tst_database COMMAND tst_database)
+
+qt_add_executable(tst_auth_service
+    tst_auth_service.cpp
+)
+
+target_link_libraries(tst_auth_service
+    PRIVATE
+        icq_server_core
+        Qt6::Test
+)
+
+add_test(NAME tst_auth_service COMMAND tst_auth_service)
+
+qt_add_executable(tst_server_integration
+    tst_server_integration.cpp
+)
+
+target_link_libraries(tst_server_integration
+    PRIVATE
+        icq_server_core
+        Qt6::Test
+)
+
+add_test(NAME tst_server_integration COMMAND tst_server_integration)
+set_tests_properties(tst_server_integration PROPERTIES TIMEOUT 30)

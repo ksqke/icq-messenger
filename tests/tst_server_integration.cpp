@@ -1,0 +1,389 @@
+#include <QtTest>
+
+#include <QElapsedTimer>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QProcess>
+#include <QSslCertificate>
+#include <QSslConfiguration>
+#include <QSslSocket>
+#include <QTemporaryDir>
+
+#include "icq/protocol.h"
+#include "icq/server/auth_service.h"
+#include "icq/server/config.h"
+#include "icq/server/database.h"
+#include "icq/server/dispatcher.h"
+#include "icq/server/server.h"
+#include "icq/server/session_manager.h"
+
+using icq::FrameResult;
+using icq::ProtocolCodec;
+using icq::server::AuthService;
+using icq::server::Database;
+using icq::server::Dispatcher;
+using icq::server::Server;
+using icq::server::ServerConfig;
+using icq::server::SessionManager;
+
+namespace {
+
+bool generateCertificates(const QString& directory, QString* certPath,
+                          QString* keyPath, QString* error)
+{
+    *certPath = directory + QStringLiteral("/server.crt");
+    *keyPath = directory + QStringLiteral("/server.key");
+
+    QProcess process;
+    process.start(QStringLiteral("openssl"),
+                  QStringList{
+                      QStringLiteral("req"),
+                      QStringLiteral("-x509"),
+                      QStringLiteral("-newkey"),
+                      QStringLiteral("rsa:2048"),
+                      QStringLiteral("-nodes"),
+                      QStringLiteral("-keyout"),
+                      *keyPath,
+                      QStringLiteral("-out"),
+                      *certPath,
+                      QStringLiteral("-days"),
+                      QStringLiteral("1"),
+                      QStringLiteral("-subj"),
+                      QStringLiteral("/CN=localhost"),
+                      QStringLiteral("-addext"),
+                      QStringLiteral("subjectAltName=DNS:localhost,IP:127.0.0.1"),
+                  });
+
+    if (!process.waitForFinished(15'000)) {
+        *error = QStringLiteral("openssl did not finish");
+        return false;
+    }
+    if (process.exitCode() != 0) {
+        *error = QString::fromLocal8Bit(process.readAllStandardError());
+        return false;
+    }
+    if (!QFileInfo::exists(*certPath) || !QFileInfo::exists(*keyPath)) {
+        *error = QStringLiteral("openssl did not create certificate files");
+        return false;
+    }
+    return true;
+}
+
+QJsonObject loginPayload(qint64 uin, const QString& password)
+{
+    return QJsonObject{
+        {QStringLiteral("uin"), static_cast<double>(uin)},
+        {QStringLiteral("password"), password},
+    };
+}
+
+} // namespace
+
+class TestClient
+{
+public:
+    ~TestClient()
+    {
+        m_socket.abort();
+    }
+
+    bool connectTo(quint16 port, const QString& caPath, QString* error)
+    {
+        const QList<QSslCertificate> certificates =
+            QSslCertificate::fromPath(caPath, QSsl::Pem);
+        if (certificates.isEmpty()) {
+            *error = QStringLiteral("cannot load CA certificate");
+            return false;
+        }
+
+        QSslConfiguration configuration =
+            QSslConfiguration::defaultConfiguration();
+        configuration.setCaCertificates(certificates);
+        configuration.setPeerVerifyMode(QSslSocket::VerifyPeer);
+        m_socket.setSslConfiguration(configuration);
+
+        m_socket.connectToHostEncrypted(QStringLiteral("127.0.0.1"), port,
+                                        QStringLiteral("localhost"));
+
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 5'000) {
+            if (m_socket.isEncrypted()) {
+                return true;
+            }
+            if (m_socket.state() == QAbstractSocket::UnconnectedState) {
+                *error = m_socket.errorString();
+                return false;
+            }
+            QTest::qWait(10);
+        }
+
+        *error = QStringLiteral("TLS handshake timeout");
+        return false;
+    }
+
+    bool isConnected() const
+    {
+        return m_socket.state() == QAbstractSocket::ConnectedState;
+    }
+
+    bool waitForDisconnect(int timeoutMs = 3'000)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < timeoutMs) {
+            if (m_socket.state() == QAbstractSocket::UnconnectedState) {
+                return true;
+            }
+            QTest::qWait(10);
+        }
+        return m_socket.state() == QAbstractSocket::UnconnectedState;
+    }
+
+    std::optional<QJsonObject> request(quint64 id, const QString& method,
+                                       const QJsonObject& payload)
+    {
+        const auto encoded =
+            ProtocolCodec::encode(icq::makeRequest(id, method, payload));
+        if (!encoded) {
+            return std::nullopt;
+        }
+
+        m_socket.write(*encoded);
+        m_socket.flush();
+        return waitForResponse(id);
+    }
+
+    std::optional<QJsonObject> waitForEvent(const QString& event,
+                                            int timeoutMs = 5'000)
+    {
+        for (int i = 0; i < m_pending.size(); ++i) {
+            const QJsonObject frame = m_pending.at(i);
+            if (icq::isEvent(frame) && icq::envelopeEvent(frame) == event) {
+                return m_pending.takeAt(i);
+            }
+        }
+
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < timeoutMs) {
+            const int remaining =
+                static_cast<int>(timeoutMs - timer.elapsed());
+            const auto frame = waitForFrame(remaining);
+            if (!frame) {
+                return std::nullopt;
+            }
+            if (icq::isEvent(*frame) && icq::envelopeEvent(*frame) == event) {
+                return frame;
+            }
+            m_pending.append(*frame);
+        }
+        return std::nullopt;
+    }
+
+private:
+    std::optional<QJsonObject> waitForResponse(quint64 id,
+                                               int timeoutMs = 5'000)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < timeoutMs) {
+            const int remaining =
+                static_cast<int>(timeoutMs - timer.elapsed());
+            const auto frame = waitForFrame(remaining);
+            if (!frame) {
+                return std::nullopt;
+            }
+            if (icq::isResponse(*frame)
+                && icq::envelopeId(*frame) == id) {
+                return frame;
+            }
+            m_pending.append(*frame);
+        }
+        return std::nullopt;
+    }
+
+    std::optional<QJsonObject> waitForFrame(int timeoutMs)
+    {
+        QElapsedTimer timer;
+        timer.start();
+
+        for (;;) {
+            const FrameResult result = m_codec.nextFrame();
+            if (result.status == FrameResult::Status::FrameReady) {
+                return result.frame;
+            }
+            if (result.status == FrameResult::Status::Error) {
+                return std::nullopt;
+            }
+
+            if (m_socket.bytesAvailable() > 0) {
+                m_codec.append(m_socket.readAll());
+                continue;
+            }
+
+            if (m_socket.state() == QAbstractSocket::UnconnectedState) {
+                return std::nullopt;
+            }
+
+            if (timer.elapsed() >= timeoutMs) {
+                return std::nullopt;
+            }
+            QTest::qWait(10);
+        }
+    }
+
+    QSslSocket m_socket;
+    ProtocolCodec m_codec;
+    QList<QJsonObject> m_pending;
+};
+
+class ServerIntegrationTest : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void twoClientsLoginAndKick();
+};
+
+void ServerIntegrationTest::twoClientsLoginAndKick()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    QString certPath;
+    QString keyPath;
+    QString error;
+    QVERIFY2(generateCertificates(dir.path(), &certPath, &keyPath, &error),
+             qPrintable(error));
+
+    ServerConfig config = ServerConfig::defaults();
+    config.host = QStringLiteral("127.0.0.1");
+    config.port = 0;
+    config.databasePath = dir.filePath(QStringLiteral("test.db"));
+    config.filesRoot = dir.filePath(QStringLiteral("files"));
+    config.tls.enabled = true;
+    config.tls.certPath = certPath;
+    config.tls.keyPath = keyPath;
+    config.tls.handshakeTimeoutMs = 5'000;
+    config.maxConnections = 10;
+
+    Database db;
+    QVERIFY2(db.open(config.databasePath, &error), qPrintable(error));
+    QVERIFY2(db.migrate(&error), qPrintable(error));
+
+    SessionManager sessions;
+    AuthService auth(db, sessions, 1000);
+    Dispatcher dispatcher(db, auth, sessions);
+    Server server(config, db, sessions, auth, dispatcher);
+
+    QVERIFY2(server.start(&error), qPrintable(error));
+    const quint16 port = server.port();
+    QVERIFY(port != 0);
+
+    TestClient alice;
+    TestClient bob;
+    QVERIFY2(alice.connectTo(port, certPath, &error), qPrintable(error));
+    QVERIFY2(bob.connectTo(port, certPath, &error), qPrintable(error));
+
+    const auto registerAlice = alice.request(
+        1, QStringLiteral("auth.register"),
+        QJsonObject{{QStringLiteral("nickname"), QStringLiteral("alice")},
+                    {QStringLiteral("password"), QStringLiteral("password123")}});
+    QVERIFY(registerAlice.has_value());
+    QVERIFY(registerAlice->value(QStringLiteral("ok")).toBool());
+    const qint64 aliceUin = static_cast<qint64>(
+        registerAlice->value(QStringLiteral("payload"))
+            .toObject()
+            .value(QStringLiteral("uin"))
+            .toDouble());
+    QVERIFY(aliceUin >= 100'000);
+
+    const auto registerBob = bob.request(
+        2, QStringLiteral("auth.register"),
+        QJsonObject{{QStringLiteral("nickname"), QStringLiteral("bob")},
+                    {QStringLiteral("password"), QStringLiteral("password456")}});
+    QVERIFY(registerBob.has_value());
+    QVERIFY(registerBob->value(QStringLiteral("ok")).toBool());
+    const qint64 bobUin = static_cast<qint64>(
+        registerBob->value(QStringLiteral("payload"))
+            .toObject()
+            .value(QStringLiteral("uin"))
+            .toDouble());
+    QVERIFY(bobUin != aliceUin);
+
+    const auto badLogin = bob.request(
+        3, QStringLiteral("auth.login"),
+        loginPayload(aliceUin, QStringLiteral("wrong-password")));
+    QVERIFY(badLogin.has_value());
+    QVERIFY(!badLogin->value(QStringLiteral("ok")).toBool());
+    QCOMPARE(badLogin->value(QStringLiteral("error"))
+                 .toObject()
+                 .value(QStringLiteral("code"))
+                 .toString(),
+             QStringLiteral("AUTH_FAILED"));
+
+    const auto loginAlice = alice.request(
+        4, QStringLiteral("auth.login"),
+        loginPayload(aliceUin, QStringLiteral("password123")));
+    QVERIFY(loginAlice.has_value());
+    QVERIFY(loginAlice->value(QStringLiteral("ok")).toBool());
+    QCOMPARE(loginAlice->value(QStringLiteral("payload"))
+                 .toObject()
+                 .value(QStringLiteral("profile"))
+                 .toObject()
+                 .value(QStringLiteral("uin"))
+                 .toDouble(),
+             static_cast<double>(aliceUin));
+
+    const auto loginBob = bob.request(
+        5, QStringLiteral("auth.login"),
+        loginPayload(bobUin, QStringLiteral("password456")));
+    QVERIFY(loginBob.has_value());
+    QVERIFY(loginBob->value(QStringLiteral("ok")).toBool());
+
+    TestClient aliceSecond;
+    QVERIFY2(aliceSecond.connectTo(port, certPath, &error), qPrintable(error));
+
+    const auto loginSecond = aliceSecond.request(
+        6, QStringLiteral("auth.login"),
+        loginPayload(aliceUin, QStringLiteral("password123")));
+    QVERIFY(loginSecond.has_value());
+    QVERIFY(loginSecond->value(QStringLiteral("ok")).toBool());
+
+    const auto replaced = alice.waitForEvent(QStringLiteral("session.replaced"));
+    QVERIFY(replaced.has_value());
+    QCOMPARE(replaced->value(QStringLiteral("payload"))
+                 .toObject()
+                 .value(QStringLiteral("reason"))
+                 .toString(),
+             QStringLiteral("new_login"));
+    QVERIFY(alice.waitForDisconnect());
+    QVERIFY(bob.isConnected());
+
+    const auto logout = aliceSecond.request(
+        7, QStringLiteral("auth.logout"), QJsonObject{});
+    QVERIFY(logout.has_value());
+    QVERIFY(logout->value(QStringLiteral("ok")).toBool());
+    QVERIFY(aliceSecond.waitForDisconnect());
+
+    TestClient probe;
+    QVERIFY2(probe.connectTo(port, certPath, &error), qPrintable(error));
+    const auto pong = probe.request(
+        8, QStringLiteral("system.ping"),
+        QJsonObject{{QStringLiteral("ts"), 123}});
+    QVERIFY(pong.has_value());
+    QVERIFY(pong->value(QStringLiteral("ok")).toBool());
+    QCOMPARE(pong->value(QStringLiteral("payload"))
+                 .toObject()
+                 .value(QStringLiteral("ts"))
+                 .toInt(),
+             123);
+
+    server.stop();
+}
+
+QTEST_MAIN(ServerIntegrationTest)
+
+#include "tst_server_integration.moc"

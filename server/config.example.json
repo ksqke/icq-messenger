@@ -1,0 +1,13 @@
+{
+  "host": "0.0.0.0",
+  "port": 5555,
+  "database": "data/icq.db",
+  "files_root": "data/files",
+  "max_connections": 1000,
+  "tls": {
+    "enabled": true,
+    "cert": "certs/server.crt",
+    "key": "certs/server.key",
+    "handshake_timeout_ms": 10000
+  }
+}
