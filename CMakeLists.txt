@@ -6,10 +6,11 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Network Sql)
 qt_standard_project_setup()
 
 add_subdirectory(common)
+add_subdirectory(server)
 
 include(CTest)
 if(BUILD_TESTING)
