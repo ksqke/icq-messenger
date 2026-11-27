@@ -10,6 +10,7 @@
 #include <functional>
 
 #include "icq/client/client_link.h"
+#include "icq/client/local_store.h"
 #include "icq/client/outbox.h"
 #include "icq/client/types.h"
 
@@ -71,6 +72,10 @@ private:
                           const QString& clientMsgId);
 
     void applyFileEvent(qint64 transferId, const QString& status);
+    void persistMessage(qint64 peerUin, const ChatMessage& message);
+    void persistFileStatus(qint64 peerUin, qint64 transferId,
+                           const QString& status,
+                           const QString& localPath = {});
     qint64 peerOfTransfer(qint64 transferId) const;
     ChatWindow* chatOfTransfer(qint64 transferId) const;
 
@@ -82,6 +87,8 @@ private:
     std::unique_ptr<TransferManager> m_transfers;
     LoginDialog* m_login = nullptr;
     MainWindow* m_main = nullptr;
+    std::unique_ptr<LocalStore> m_store;
+    qint64 m_storeUin = 0;
     QHash<qint64, ChatWindow*> m_chats;
     QHash<qint64, qint64> m_transferPeer;
     QHash<qint64, qint64> m_readCursor;

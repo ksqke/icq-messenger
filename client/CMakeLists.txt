@@ -4,6 +4,7 @@ add_library(icq_client_core STATIC
     include/icq/client/chat_window.h
     include/icq/client/client_link.h
     include/icq/client/contact_list_model.h
+    include/icq/client/local_store.h
     include/icq/client/login_dialog.h
     include/icq/client/main_window.h
     include/icq/client/outbox.h
@@ -14,6 +15,7 @@ add_library(icq_client_core STATIC
     src/chat_window.cpp
     src/client_link.cpp
     src/contact_list_model.cpp
+    src/local_store.cpp
     src/login_dialog.cpp
     src/main_window.cpp
     src/outbox.cpp
@@ -31,6 +33,7 @@ target_link_libraries(icq_client_core
         Qt6::Core
         Qt6::Gui
         Qt6::Network
+        Qt6::Sql
         Qt6::Widgets
 )
 

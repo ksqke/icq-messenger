@@ -5,6 +5,7 @@
 #include "icq/client/client_link.h"
 #include "icq/client/contact_list_model.h"
 #include "icq/client/login_dialog.h"
+#include "icq/client/local_store.h"
 #include "icq/client/main_window.h"
 #include "icq/client/outbox.h"
 #include "icq/client/transfer_manager.h"
@@ -126,6 +127,10 @@ AppController::AppController(QObject* parent)
                 chat->model()->setFileTransferId(clientMsgId, transferId);
                 chat->model()->setFileStatus(transferId,
                                              QStringLiteral("uploading"));
+                const int row = chat->model()->rowOfTransfer(transferId);
+                if (row >= 0) {
+                    persistMessage(toUin, chat->model()->at(row));
+                }
             });
     connect(m_transfers.get(), &TransferManager::uploadProgress, this,
             [this](qint64 transferId, qint64 sent, qint64) {
@@ -144,9 +149,12 @@ AppController::AppController(QObject* parent)
                     const ChatMessage message = chat->model()->at(row);
                     chat->model()->setServerId(message.clientMsgId, serverId,
                                                sentAt);
+                    persistMessage(message.toUin, chat->model()->at(row));
                 }
                 chat->model()->setFileStatus(transferId,
                                              QStringLiteral("stored"));
+                persistFileStatus(m_transferPeer.value(transferId),
+                                  transferId, QStringLiteral("stored"));
             });
     connect(m_transfers.get(), &TransferManager::downloadStarted, this,
             [this](qint64 transferId, const QString&, qint64) {
@@ -167,6 +175,9 @@ AppController::AppController(QObject* parent)
                     chat->model()->setFileStatus(transferId,
                                                  QStringLiteral("completed"));
                     chat->model()->setFileLocalPath(transferId, path);
+                    persistFileStatus(m_transferPeer.value(transferId),
+                                      transferId,
+                                      QStringLiteral("completed"), path);
                     chat->showBanner(
                         QStringLiteral("Файл сохранён: %1").arg(path));
                 }
@@ -361,6 +372,16 @@ void AppController::enterSession(const QJsonObject& loginPayload)
     }
 
     m_online = true;
+
+    if (m_storeUin != m_selfUin) {
+        m_store = std::make_unique<LocalStore>(
+            LocalStore::pathForUser(m_selfUin));
+        QString storeError;
+        if (!m_store->open(&storeError)) {
+            m_store.reset();
+        }
+        m_storeUin = m_selfUin;
+    }
 
     if (m_login) {
         m_login->setBusy(false);
@@ -656,6 +677,9 @@ ChatWindow* AppController::openChat(qint64 peerUin, const QString& title,
                     return;
                 }
                 m_readCursor.insert(peerUin, serverId);
+                if (m_store) {
+                    m_store->markRead(peerUin, serverId);
+                }
                 m_link.request(
                     QStringLiteral("messages.read"),
                     QJsonObject{
@@ -671,6 +695,16 @@ ChatWindow* AppController::openChat(qint64 peerUin, const QString& title,
             [this, peerUin]() { m_chats.remove(peerUin); });
 
     chat->show();
+
+    if (m_store) {
+        const QList<ChatMessage> cached = m_store->loadDialog(peerUin);
+        for (const ChatMessage& message : cached) {
+            chat->appendMessage(message);
+        }
+        if (!cached.isEmpty()) {
+            return chat;
+        }
+    }
 
     if (loadHistory) {
         m_link.request(
@@ -694,6 +728,7 @@ ChatWindow* AppController::openChat(qint64 peerUin, const QString& title,
                         continue;
                     }
                     chat->appendMessage(message);
+                    persistMessage(chat->peerUin(), message);
                 }
             });
     }
@@ -720,6 +755,7 @@ void AppController::handleIncomingMessage(const QJsonObject& json)
         return;
     }
     chat->appendMessage(message);
+    persistMessage(peerUin, message);
 
     if (message.fromUin != m_selfUin && message.serverId > 0) {
         sendDelivered({message.serverId});
@@ -741,6 +777,7 @@ void AppController::sendText(qint64 peerUin, const QString& body,
     local.body = body;
     local.sentAt = nowMs();
     chat->appendMessage(local);
+    persistMessage(peerUin, local);
 
     transmitText(peerUin, body, clientMsgId);
 }
@@ -813,6 +850,7 @@ void AppController::sendFile(qint64 peerUin, const QString& path,
     local.file.mime = QStringLiteral("application/octet-stream");
     local.file.status = QStringLiteral("uploading");
     chat->appendMessage(local);
+    persistMessage(peerUin, local);
 
     transmitFile(peerUin, path, clientMsgId);
 }
@@ -856,6 +894,23 @@ void AppController::applyFileEvent(qint64 transferId, const QString& status)
 {
     if (ChatWindow* chat = chatOfTransfer(transferId)) {
         chat->model()->setFileStatus(transferId, status);
+        persistFileStatus(chat->peerUin(), transferId, status);
+    }
+}
+
+void AppController::persistMessage(qint64 peerUin, const ChatMessage& message)
+{
+    if (m_store && m_store->isOpen() && peerUin > 0) {
+        m_store->saveMessage(peerUin, message);
+    }
+}
+
+void AppController::persistFileStatus(qint64 peerUin, qint64 transferId,
+                                      const QString& status,
+                                      const QString& localPath)
+{
+    if (m_store && m_store->isOpen() && peerUin > 0 && transferId > 0) {
+        m_store->updateFileStatus(peerUin, transferId, status, localPath);
     }
 }
 
@@ -906,6 +961,9 @@ void AppController::onEvent(const QString& event, const QJsonObject& payload)
             const qint64 serverId = idValue(
                 value.toObject().value(QStringLiteral("server_id")));
             chat->model()->setDelivered(serverId);
+            if (m_store) {
+                m_store->markDelivered(peerUin, serverId);
+            }
         }
         return;
     }
@@ -917,6 +975,9 @@ void AppController::onEvent(const QString& event, const QJsonObject& payload)
             payload.value(QStringLiteral("up_to_server_id")));
         if (ChatWindow* chat = chatFor(peerUin)) {
             chat->model()->markRead(upTo);
+        }
+        if (m_store) {
+            m_store->markRead(peerUin, upTo);
         }
         return;
     }
@@ -1057,6 +1118,11 @@ void AppController::flushOutbox()
 void AppController::resetSession()
 {
     m_online = false;
+    if (m_store) {
+        m_store->close();
+        m_store.reset();
+    }
+    m_storeUin = 0;
     m_selfUin = 0;
     m_nickname.clear();
     m_contacts.clear();

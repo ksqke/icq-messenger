@@ -82,6 +82,18 @@ target_link_libraries(tst_files
 
 add_test(NAME tst_files COMMAND tst_files)
 
+qt_add_executable(tst_local_store
+    tst_local_store.cpp
+)
+
+target_link_libraries(tst_local_store
+    PRIVATE
+        icq_client_core
+        Qt6::Test
+)
+
+add_test(NAME tst_local_store COMMAND tst_local_store)
+
 qt_add_executable(tst_outbox
     tst_outbox.cpp
 )

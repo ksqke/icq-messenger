@@ -4,6 +4,7 @@
 #include <QEventLoop>
 #include <QJsonObject>
 #include <QLabel>
+#include <QListView>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPointer>
@@ -151,6 +152,9 @@ private:
 void ClientGuiTest::initTestCase()
 {
     QVERIFY(m_dir.isValid());
+
+    // Не трогаем настоящий каталог истории пользователя.
+    qputenv("XDG_DATA_HOME", m_dir.filePath(QStringLiteral("xdg")).toUtf8());
 
     QString error;
     QTcpServer probe;
@@ -311,6 +315,7 @@ void ClientGuiTest::loginAndReceiveMessage()
 
     ChatWindow* chat = waitForWindow<ChatWindow>();
     QVERIFY(chat);
+    QPointer<ChatWindow> chatGuard(chat);
     QTRY_COMPARE(chat->model()->count(), 1);
 
     const auto message = chat->model()->at(0);
@@ -375,7 +380,25 @@ void ClientGuiTest::loginAndReceiveMessage()
     call(hankAgain, QStringLiteral("auth.logout"));
     hankAgain.disconnectFromServer();
 
+    // --- Локальная история: чат открывается из кэша ---
     chat->close();
+    QTRY_VERIFY(chatGuard.isNull());
+
+    auto* view = main->findChild<QListView*>();
+    QVERIFY(view);
+    QVERIFY(view->model()->rowCount() >= 1);
+    const QModelIndex first = view->model()->index(0, 0);
+    view->setCurrentIndex(first);
+    QMetaObject::invokeMethod(main, "openChat");
+
+    ChatWindow* reopened = waitForWindow<ChatWindow>();
+    QVERIFY(reopened);
+    QTRY_COMPARE(reopened->model()->count(), 3);
+    QCOMPARE(reopened->model()->at(0).body, QStringLiteral("hello from Hank"));
+    QCOMPARE(reopened->model()->at(2).body, QStringLiteral("still here?"));
+
+    reopened->close();
+    QTest::qWait(50);
     main->close();
     if (login) {
         login->close();
