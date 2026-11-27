@@ -214,6 +214,63 @@ ServiceResult MessageService::send(qint64 senderId, qint64 toUin,
                      static_cast<double>(sentAt)}});
 }
 
+ServiceResult MessageService::createFileMessage(qint64 senderId,
+                                                qint64 receiverId,
+                                                const QString& clientMsgId,
+                                                qint64 fileId, qint64 sentAt)
+{
+    QSqlQuery existing(m_db.connection());
+    existing.prepare(QStringLiteral(
+        "SELECT id, sent_at FROM messages WHERE file_id = ?"));
+    existing.addBindValue(fileId);
+    if (!existing.exec()) {
+        return ServiceResult::failure(
+            ErrorCode::Internal,
+            QStringLiteral("cannot check file message: %1")
+                .arg(existing.lastError().text()));
+    }
+    if (existing.next()) {
+        return ServiceResult::success(
+            QJsonObject{{QStringLiteral("server_id"),
+                         static_cast<double>(existing.value(0).toLongLong())},
+                        {QStringLiteral("sent_at"),
+                         static_cast<double>(existing.value(1).toLongLong())}});
+    }
+
+    QSqlQuery insert(m_db.connection());
+    insert.prepare(QStringLiteral(
+        "INSERT INTO messages "
+        "(sender_id, receiver_id, client_msg_id, body, msg_type, file_id, "
+        " sent_at) "
+        "VALUES (?, ?, ?, NULL, 'file', ?, ?)"));
+    insert.addBindValue(senderId);
+    insert.addBindValue(receiverId);
+    insert.addBindValue(clientMsgId);
+    insert.addBindValue(fileId);
+    insert.addBindValue(sentAt);
+    if (!insert.exec()) {
+        return ServiceResult::failure(
+            ErrorCode::Internal,
+            QStringLiteral("cannot create file message: %1")
+                .arg(insert.lastError().text()));
+    }
+
+    const qint64 serverId = insert.lastInsertId().toLongLong();
+
+    if (const Session* session = m_sessions.find(receiverId);
+        session && session->connection) {
+        session->connection->sendEvent(
+            QStringLiteral("message.new"),
+            QJsonObject{{QStringLiteral("message"), fetchMessage(serverId)}});
+    }
+
+    return ServiceResult::success(
+        QJsonObject{{QStringLiteral("server_id"),
+                     static_cast<double>(serverId)},
+                    {QStringLiteral("sent_at"),
+                     static_cast<double>(sentAt)}});
+}
+
 ServiceResult MessageService::offline(qint64 userId,
                                       std::optional<qint64> afterId,
                                       int limit)

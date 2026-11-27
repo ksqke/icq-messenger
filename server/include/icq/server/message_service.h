@@ -24,6 +24,12 @@ public:
     ServiceResult send(qint64 senderId, qint64 toUin,
                        const QString& clientMsgId, const QString& body);
 
+    // Создаёт файловое сообщение после успешной загрузки (или возвращает
+    // существующее для этой передачи) и доставляет message.new получателю.
+    ServiceResult createFileMessage(qint64 senderId, qint64 receiverId,
+                                    const QString& clientMsgId, qint64 fileId,
+                                    qint64 sentAt);
+
     ServiceResult offline(qint64 userId, std::optional<qint64> afterId,
                           int limit);
     ServiceResult history(qint64 userId, qint64 peerUin,

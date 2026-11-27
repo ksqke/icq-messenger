@@ -3,6 +3,7 @@
 #include "icq/server/contact_service.h"
 #include "icq/server/database.h"
 #include "icq/server/dispatcher.h"
+#include "icq/server/file_service.h"
 #include "icq/server/message_service.h"
 #include "icq/server/presence_service.h"
 #include "icq/server/server.h"
@@ -88,9 +89,17 @@ int main(int argc, char* argv[])
     ContactService contacts(database, sessions, users);
     PresenceService presence(sessions, database, contacts, users);
     MessageService messages(database, sessions, users, contacts);
+    FileService files(database, sessions, users, contacts, messages,
+                      config.filesRoot);
+    if (!files.initialize(&error)) {
+        qCritical().noquote() << error;
+        return 1;
+    }
+
     AuthService auth(database, sessions, contacts, presence);
-    Dispatcher dispatcher(auth, users, contacts, presence, messages);
-    Server server(config, database, sessions, auth, presence, dispatcher);
+    Dispatcher dispatcher(auth, users, contacts, presence, messages, files);
+    Server server(config, database, sessions, auth, presence, files,
+                  dispatcher);
 
     if (!server.start(&error)) {
         qCritical().noquote() << error;

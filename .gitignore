@@ -52,3 +52,7 @@ data/
 .vscode/
 .DS_Store
 Thumbs.db
+.tools/
+
+# Local session transcript dump
+icq_session.md

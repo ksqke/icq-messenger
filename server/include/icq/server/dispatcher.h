@@ -9,6 +9,7 @@ namespace icq::server {
 class AuthService;
 class ClientConnection;
 class ContactService;
+class FileService;
 class MessageService;
 class PresenceService;
 class UserRepository;
@@ -20,7 +21,8 @@ class Dispatcher : public QObject
 public:
     Dispatcher(AuthService& auth, UserRepository& users,
                ContactService& contacts, PresenceService& presence,
-               MessageService& messages, QObject* parent = nullptr);
+               MessageService& messages, FileService& files,
+               QObject* parent = nullptr);
 
     void dispatch(ClientConnection* connection, const QJsonObject& frame);
 
@@ -33,6 +35,7 @@ private:
     ContactService& m_contacts;
     PresenceService& m_presence;
     MessageService& m_messages;
+    FileService& m_files;
 };
 
 } // namespace icq::server

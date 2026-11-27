@@ -1,17 +1,20 @@
 #include <QtTest>
 
+#include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 
+#include "icq/limits.h"
 #include "icq/protocol.h"
 #include "icq/server/auth_service.h"
 #include "icq/server/config.h"
 #include "icq/server/contact_service.h"
 #include "icq/server/database.h"
 #include "icq/server/dispatcher.h"
+#include "icq/server/file_service.h"
 #include "icq/server/message_service.h"
 #include "icq/server/presence_service.h"
 #include "icq/server/server.h"
@@ -24,6 +27,7 @@ using icq::server::AuthService;
 using icq::server::ContactService;
 using icq::server::Database;
 using icq::server::Dispatcher;
+using icq::server::FileService;
 using icq::server::MessageService;
 using icq::server::Server;
 using icq::server::ServerConfig;
@@ -219,9 +223,12 @@ void ServerIntegrationTest::twoClientsLoginAndKick()
     ContactService contacts(db, sessions, users);
     PresenceService presence(sessions, db, contacts, users);
     MessageService messages(db, sessions, users, contacts);
+    FileService files(db, sessions, users, contacts, messages,
+                      config.filesRoot);
+    QVERIFY2(files.initialize(&error), qPrintable(error));
     AuthService auth(db, sessions, contacts, presence, 1000);
-    Dispatcher dispatcher(auth, users, contacts, presence, messages);
-    Server server(config, db, sessions, auth, presence, dispatcher);
+    Dispatcher dispatcher(auth, users, contacts, presence, messages, files);
+    Server server(config, db, sessions, auth, presence, files, dispatcher);
 
     QVERIFY2(server.start(&error), qPrintable(error));
     const quint16 port = server.port();
@@ -440,6 +447,187 @@ void ServerIntegrationTest::twoClientsLoginAndKick()
                      .value(QStringLiteral("up_to_server_id"))
                      .toDouble()),
              serverId);
+
+    // --- Файловый обмен по сети ---
+    const QByteArray fileContent = QByteArray("integration file payload\n")
+                                       .repeated(4000);
+    const QString fileSha = QString::fromLatin1(
+        QCryptographicHash::hash(fileContent, QCryptographicHash::Sha256)
+            .toHex());
+
+    const auto fileOffer = alice.request(
+        20, QStringLiteral("files.offer"),
+        QJsonObject{
+            {QStringLiteral("to_uin"), static_cast<double>(bobUin)},
+            {QStringLiteral("client_msg_id"), QStringLiteral("itest-file-1")},
+            {QStringLiteral("filename"), QStringLiteral("payload.bin")},
+            {QStringLiteral("size"), static_cast<double>(fileContent.size())},
+            {QStringLiteral("mime"), QStringLiteral("application/octet-stream")},
+            {QStringLiteral("sha256"), fileSha}});
+    QVERIFY(fileOffer.has_value());
+    QVERIFY2(fileOffer->value(QStringLiteral("ok")).toBool(),
+             qPrintable(QJsonDocument(*fileOffer).toJson()));
+    const qint64 transferId = static_cast<qint64>(
+        fileOffer->value(QStringLiteral("payload"))
+            .toObject()
+            .value(QStringLiteral("transfer_id"))
+            .toDouble());
+    QVERIFY(transferId > 0);
+    const int chunkSize = fileOffer->value(QStringLiteral("payload"))
+                              .toObject()
+                              .value(QStringLiteral("chunk_size"))
+                              .toInt();
+    QCOMPARE(chunkSize, icq::limits::kFileChunkSize);
+
+    for (int offset = 0; offset < fileContent.size(); offset += chunkSize) {
+        const QByteArray chunk = fileContent.mid(offset, chunkSize);
+        const auto uploaded = alice.request(
+            21, QStringLiteral("files.upload_chunk"),
+            QJsonObject{
+                {QStringLiteral("transfer_id"),
+                 static_cast<double>(transferId)},
+                {QStringLiteral("offset"), static_cast<double>(offset)},
+                {QStringLiteral("data"),
+                 QString::fromLatin1(chunk.toBase64())}});
+        QVERIFY(uploaded.has_value());
+        QVERIFY(uploaded->value(QStringLiteral("ok")).toBool());
+        QCOMPARE(static_cast<qint64>(
+                     uploaded->value(QStringLiteral("payload"))
+                         .toObject()
+                         .value(QStringLiteral("received"))
+                         .toDouble()),
+                 static_cast<qint64>(offset + chunk.size()));
+    }
+
+    const auto uploadDone = alice.request(
+        22, QStringLiteral("files.upload_complete"),
+        QJsonObject{{QStringLiteral("transfer_id"),
+                     static_cast<double>(transferId)},
+                    {QStringLiteral("sha256"), fileSha}});
+    QVERIFY(uploadDone.has_value());
+    QVERIFY2(uploadDone->value(QStringLiteral("ok")).toBool(),
+             qPrintable(QJsonDocument(*uploadDone).toJson()));
+    QCOMPARE(uploadDone->value(QStringLiteral("payload"))
+                 .toObject()
+                 .value(QStringLiteral("status"))
+                 .toString(),
+             QStringLiteral("stored"));
+    const qint64 fileMessageId = static_cast<qint64>(
+        uploadDone->value(QStringLiteral("payload"))
+            .toObject()
+            .value(QStringLiteral("server_id"))
+            .toDouble());
+    QVERIFY(fileMessageId > 0);
+
+    const auto storedEvent = alice.waitForEvent(QStringLiteral("file.stored"));
+    QVERIFY(storedEvent.has_value());
+
+    const auto fileEvent = bob.waitForEvent(QStringLiteral("message.new"));
+    QVERIFY(fileEvent.has_value());
+    const QJsonObject fileMessage =
+        fileEvent->value(QStringLiteral("payload"))
+            .toObject()
+            .value(QStringLiteral("message"))
+            .toObject();
+    QCOMPARE(fileMessage.value(QStringLiteral("msg_type")).toString(),
+             QStringLiteral("file"));
+    QCOMPARE(static_cast<qint64>(
+                 fileMessage.value(QStringLiteral("file"))
+                     .toObject()
+                     .value(QStringLiteral("transfer_id"))
+                     .toDouble()),
+             transferId);
+    QCOMPARE(fileMessage.value(QStringLiteral("file"))
+                 .toObject()
+                 .value(QStringLiteral("status"))
+                 .toString(),
+             QStringLiteral("stored"));
+
+    const auto fileAccept = bob.request(
+        20, QStringLiteral("files.accept"),
+        QJsonObject{{QStringLiteral("transfer_id"),
+                     static_cast<double>(transferId)}});
+    QVERIFY(fileAccept.has_value());
+    QVERIFY(fileAccept->value(QStringLiteral("ok")).toBool());
+    QCOMPARE(fileAccept->value(QStringLiteral("payload"))
+                 .toObject()
+                 .value(QStringLiteral("filename"))
+                 .toString(),
+             QStringLiteral("payload.bin"));
+
+    const auto acceptEvent = alice.waitForEvent(QStringLiteral("file.accepted"));
+    QVERIFY(acceptEvent.has_value());
+
+    QByteArray downloaded;
+    for (;;) {
+        const auto chunkResult = bob.request(
+            21, QStringLiteral("files.download_chunk"),
+            QJsonObject{
+                {QStringLiteral("transfer_id"),
+                 static_cast<double>(transferId)},
+                {QStringLiteral("offset"),
+                 static_cast<double>(downloaded.size())},
+                {QStringLiteral("max_len"),
+                 static_cast<double>(chunkSize)}});
+        QVERIFY(chunkResult.has_value());
+        QVERIFY(chunkResult->value(QStringLiteral("ok")).toBool());
+        const QJsonObject chunkPayload =
+            chunkResult->value(QStringLiteral("payload")).toObject();
+        downloaded.append(QByteArray::fromBase64(
+            chunkPayload.value(QStringLiteral("data"))
+                .toString()
+                .toLatin1()));
+        if (chunkPayload.value(QStringLiteral("eof")).toBool()) {
+            break;
+        }
+    }
+    QCOMPARE(downloaded, fileContent);
+
+    const auto downloadDone = bob.request(
+        22, QStringLiteral("files.download_complete"),
+        QJsonObject{{QStringLiteral("transfer_id"),
+                     static_cast<double>(transferId)},
+                    {QStringLiteral("sha256"), fileSha}});
+    QVERIFY(downloadDone.has_value());
+    QVERIFY(downloadDone->value(QStringLiteral("ok")).toBool());
+    QCOMPARE(downloadDone->value(QStringLiteral("payload"))
+                 .toObject()
+                 .value(QStringLiteral("status"))
+                 .toString(),
+             QStringLiteral("completed"));
+
+    const auto completedEvent =
+        alice.waitForEvent(QStringLiteral("file.completed"));
+    QVERIFY(completedEvent.has_value());
+
+    const auto fileStatus = alice.request(
+        23, QStringLiteral("files.status"),
+        QJsonObject{{QStringLiteral("transfer_id"),
+                     static_cast<double>(transferId)}});
+    QVERIFY(fileStatus.has_value());
+    QVERIFY(fileStatus->value(QStringLiteral("ok")).toBool());
+    QCOMPARE(fileStatus->value(QStringLiteral("payload"))
+                 .toObject()
+                 .value(QStringLiteral("transfer"))
+                 .toObject()
+                 .value(QStringLiteral("status"))
+                 .toString(),
+             QStringLiteral("completed"));
+
+    // Отправитель не может скачивать собственный файл.
+    const auto forbiddenDownload = alice.request(
+        24, QStringLiteral("files.download_chunk"),
+        QJsonObject{{QStringLiteral("transfer_id"),
+                     static_cast<double>(transferId)},
+                    {QStringLiteral("offset"), 0.0},
+                    {QStringLiteral("max_len"), 16.0}});
+    QVERIFY(forbiddenDownload.has_value());
+    QVERIFY(!forbiddenDownload->value(QStringLiteral("ok")).toBool());
+    QCOMPARE(forbiddenDownload->value(QStringLiteral("error"))
+                 .toObject()
+                 .value(QStringLiteral("code"))
+                 .toString(),
+             QStringLiteral("FORBIDDEN"));
 
     TestClient aliceSecond;
     QVERIFY2(aliceSecond.connectTo(port, &error), qPrintable(error));

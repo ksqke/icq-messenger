@@ -1,6 +1,10 @@
 add_library(icq_server_core STATIC
     include/icq/server/client_connection.h
+    include/icq/server/contact_service.h
     include/icq/server/dispatcher.h
+    include/icq/server/file_service.h
+    include/icq/server/message_service.h
+    include/icq/server/presence_service.h
     include/icq/server/server.h
     include/icq/server/service_result.h
     include/icq/server/user_repository.h
@@ -10,6 +14,7 @@ add_library(icq_server_core STATIC
     src/contact_service.cpp
     src/database.cpp
     src/dispatcher.cpp
+    src/file_service.cpp
     src/message_service.cpp
     src/password.cpp
     src/presence_service.cpp

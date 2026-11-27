@@ -5,6 +5,7 @@
 #include "icq/server/client_connection.h"
 #include "icq/server/database.h"
 #include "icq/server/dispatcher.h"
+#include "icq/server/file_service.h"
 #include "icq/server/presence_service.h"
 #include "icq/server/session_manager.h"
 
@@ -28,7 +29,7 @@ qint64 nowMs()
 } // namespace
 
 Server::Server(ServerConfig config, Database& db, SessionManager& sessions,
-               AuthService& auth, PresenceService& presence,
+               AuthService& auth, PresenceService& presence, FileService& files,
                Dispatcher& dispatcher, QObject* parent)
     : QObject(parent)
     , m_config(std::move(config))
@@ -36,6 +37,7 @@ Server::Server(ServerConfig config, Database& db, SessionManager& sessions,
     , m_sessions(sessions)
     , m_auth(auth)
     , m_presence(presence)
+    , m_files(files)
     , m_dispatcher(dispatcher)
 {
 }
@@ -89,6 +91,12 @@ bool Server::start(QString* error)
             this, &Server::onHeartbeat);
     m_heartbeatTimer->start();
 
+    m_cleanupTimer = new QTimer(this);
+    m_cleanupTimer->setInterval(icq::limits::kFileCleanupIntervalMs);
+    connect(m_cleanupTimer, &QTimer::timeout,
+            this, &Server::onFileCleanup);
+    m_cleanupTimer->start();
+
     emit started();
     return true;
 }
@@ -99,6 +107,12 @@ void Server::stop()
         m_heartbeatTimer->stop();
         m_heartbeatTimer->deleteLater();
         m_heartbeatTimer = nullptr;
+    }
+
+    if (m_cleanupTimer) {
+        m_cleanupTimer->stop();
+        m_cleanupTimer->deleteLater();
+        m_cleanupTimer = nullptr;
     }
 
     if (m_server) {
@@ -182,6 +196,14 @@ void Server::onConnectionDisconnected(ClientConnection* connection)
     }
 
     connection->deleteLater();
+}
+
+void Server::onFileCleanup()
+{
+    const int changed = m_files.cleanup();
+    if (changed > 0) {
+        qInfo() << "file cleanup expired" << changed << "transfer(s)";
+    }
 }
 
 void Server::onHeartbeat()

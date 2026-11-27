@@ -4,6 +4,7 @@
 #include "icq/server/auth_service.h"
 #include "icq/server/client_connection.h"
 #include "icq/server/contact_service.h"
+#include "icq/server/file_service.h"
 #include "icq/server/message_service.h"
 #include "icq/server/presence_service.h"
 #include "icq/server/user_repository.h"
@@ -67,17 +68,29 @@ std::optional<qint64> parseOptionalId(const QJsonObject& payload,
     return static_cast<qint64>(number);
 }
 
+std::optional<qint64> parsePositiveId(const QJsonObject& payload,
+                                      const QString& key)
+{
+    const auto value = parseOptionalId(payload, key);
+    if (!value || *value <= 0) {
+        return std::nullopt;
+    }
+    return value;
+}
+
 } // namespace
 
 Dispatcher::Dispatcher(AuthService& auth, UserRepository& users,
                        ContactService& contacts, PresenceService& presence,
-                       MessageService& messages, QObject* parent)
+                       MessageService& messages, FileService& files,
+                       QObject* parent)
     : QObject(parent)
     , m_auth(auth)
     , m_users(users)
     , m_contacts(contacts)
     , m_presence(presence)
     , m_messages(messages)
+    , m_files(files)
 {
 }
 
@@ -476,6 +489,203 @@ void Dispatcher::handleRequest(ClientConnection* connection, quint64 id,
 
         const ServiceResult result =
             m_messages.read(connection->userId(), *peerUin, *upTo);
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("files.offer")) {
+        const auto toUin = parseUin(payload, QStringLiteral("to_uin"));
+        const auto size = parseOptionalId(payload, QStringLiteral("size"));
+        if (!toUin || !size) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid to_uin or size"));
+            return;
+        }
+
+        const ServiceResult result = m_files.offer(
+            connection->userId(), *toUin,
+            payload.value(QStringLiteral("client_msg_id")).toString(),
+            payload.value(QStringLiteral("filename")).toString(), *size,
+            payload.value(QStringLiteral("mime")).toString(),
+            payload.value(QStringLiteral("sha256")).toString());
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("files.upload_chunk")) {
+        const auto transferId = parsePositiveId(
+            payload, QStringLiteral("transfer_id"));
+        const auto offset = parseOptionalId(
+            payload, QStringLiteral("offset"));
+        if (!transferId || !offset) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid transfer_id or offset"));
+            return;
+        }
+
+        const QString encoded =
+            payload.value(QStringLiteral("data")).toString();
+        const QByteArray data =
+            QByteArray::fromBase64(encoded.toLatin1());
+        if (data.isEmpty() && !encoded.isEmpty()) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("data must be base64"));
+            return;
+        }
+
+        const ServiceResult result = m_files.uploadChunk(
+            connection->userId(), *transferId, *offset, data);
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("files.upload_complete")) {
+        const auto transferId = parsePositiveId(
+            payload, QStringLiteral("transfer_id"));
+        if (!transferId) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid transfer_id"));
+            return;
+        }
+
+        const ServiceResult result = m_files.uploadComplete(
+            connection->userId(), *transferId,
+            payload.value(QStringLiteral("sha256")).toString());
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("files.accept")) {
+        const auto transferId = parsePositiveId(
+            payload, QStringLiteral("transfer_id"));
+        if (!transferId) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid transfer_id"));
+            return;
+        }
+
+        const ServiceResult result =
+            m_files.accept(connection->userId(), *transferId);
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("files.download_chunk")) {
+        const auto transferId = parsePositiveId(
+            payload, QStringLiteral("transfer_id"));
+        const auto offset = parseOptionalId(
+            payload, QStringLiteral("offset"));
+        const auto maxLen = parsePositiveId(
+            payload, QStringLiteral("max_len"));
+        if (!transferId || !offset || !maxLen
+            || *maxLen > icq::limits::kFileChunkSize) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid download cursor"));
+            return;
+        }
+
+        const ServiceResult result = m_files.downloadChunk(
+            connection->userId(), *transferId, *offset,
+            static_cast<int>(*maxLen));
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("files.download_complete")) {
+        const auto transferId = parsePositiveId(
+            payload, QStringLiteral("transfer_id"));
+        if (!transferId) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid transfer_id"));
+            return;
+        }
+
+        const ServiceResult result = m_files.downloadComplete(
+            connection->userId(), *transferId,
+            payload.value(QStringLiteral("sha256")).toString());
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("files.reject")) {
+        const auto transferId = parsePositiveId(
+            payload, QStringLiteral("transfer_id"));
+        if (!transferId) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid transfer_id"));
+            return;
+        }
+
+        const ServiceResult result = m_files.reject(
+            connection->userId(), *transferId,
+            payload.value(QStringLiteral("reason")).toString());
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("files.cancel")) {
+        const auto transferId = parsePositiveId(
+            payload, QStringLiteral("transfer_id"));
+        if (!transferId) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid transfer_id"));
+            return;
+        }
+
+        const ServiceResult result = m_files.cancel(
+            connection->userId(), *transferId,
+            payload.value(QStringLiteral("reason")).toString());
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("files.status")) {
+        const auto transferId = parsePositiveId(
+            payload, QStringLiteral("transfer_id"));
+        if (!transferId) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid transfer_id"));
+            return;
+        }
+
+        const ServiceResult result =
+            m_files.status(connection->userId(), *transferId);
         if (!result.ok) {
             connection->sendError(id, result.code, result.message);
             return;
