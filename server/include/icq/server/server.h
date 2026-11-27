@@ -2,7 +2,6 @@
 
 #include <QList>
 #include <QObject>
-#include <QSslConfiguration>
 #include <QString>
 
 #include "icq/server/config.h"
@@ -44,8 +43,6 @@ private slots:
     void onHeartbeat();
 
 private:
-    bool configureTls(QString* error);
-
     ServerConfig m_config;
     Database& m_db;
     SessionManager& m_sessions;
@@ -54,7 +51,6 @@ private:
     Dispatcher& m_dispatcher;
 
     QTcpServer* m_server = nullptr;
-    QSslConfiguration m_sslConfig;
     QList<ClientConnection*> m_connections;
     QTimer* m_heartbeatTimer = nullptr;
     QString m_error;

@@ -47,9 +47,6 @@ data/
 *.log
 *.part
 
-# TLS: private keys and generated certs stay local
-certs/
-
 # IDE / OS
 .idea/
 .vscode/

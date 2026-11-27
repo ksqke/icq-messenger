@@ -1,7 +1,7 @@
 # ICQ-like messenger
 
 Курсовой проект: Qt 6 / C++17 / CMake. Монолитный сервер, клиент на Qt Widgets,
-TCP + TLS, length-prefixed JSON, SQLite.
+TCP, length-prefixed JSON, SQLite.
 
 ## Принятые решения
 
@@ -12,13 +12,12 @@ TCP + TLS, length-prefixed JSON, SQLite.
 | 3 | Контакты как в ICQ: односторонние, без accept | add/remove/block, presence по направленному списку |
 | 4 | Файл — сообщение | `msg_type='file'`, `file_id`, карточка в истории |
 | 5 | Время — epoch ms UTC | int64, сервер — источник времени |
-| 6 | TLS в MVP | `QSslSocket`, самоподписанный сертификат, проверка на клиенте |
+| 6 | Открытый TCP в MVP | трафик не шифруется; TLS можно добавить позже |
 
 ## Документы
 
 - [protocol.md](protocol.md) — конверт, методы, события, ошибки.
 - [files.md](files.md) — store-and-forward файлы, состояния, квоты.
-- [tls.md](tls.md) — сертификаты, настройка, проверка.
 
 ## MVP
 
@@ -28,7 +27,6 @@ TCP + TLS, length-prefixed JSON, SQLite.
 - Личные текстовые сообщения, offline-очередь.
 - `delivered` / `read` ACK.
 - Файлы: загрузка на сервер, хранение, скачивание получателем.
-- TLS на всех соединениях.
 - Переподключение и outbox.
 - Локальная история.
 
@@ -47,8 +45,7 @@ icq/
 │                # SessionManager, services, db, file storage
 ├── client/      # gui, controllers, network, models, db, services
 ├── tests/       # unit + integration
-├── docs/
-└── tools/       # генерация сертификатов
+└── docs/
 ```
 
 Цели CMake: `icq_common` (static), `icq_server`, `icq_client`, `tests`.
@@ -67,7 +64,7 @@ ctest --test-dir build --output-on-failure
 ## Этапы
 
 1. `common`: конверт, кодек, лимиты, коды ошибок, unit-тесты на частичные кадры.
-2. TLS-транспорт: сертификаты, `QSslSocket`, проверка на клиенте.
+2. Транспорт: TCP-сервер, `QTcpSocket`, heartbeat и обработка обрывов.
 3. БД + auth + сессии + heartbeat.
 4. Контакты + presence + блокировки.
 5. Сообщения online/offline + ACK + идемпотентность.
@@ -84,12 +81,12 @@ ctest --test-dir build --output-on-failure
 - Файл, отправленный офлайн-получателю, хранится на сервере и скачивается после
   его логина; SHA-256 совпадает.
 - Рестарт сервера: клиент переподключается, история на месте.
-- Битый пакет и неверный TLS-сертификат не роняют сервер.
+- Битый пакет и обрыв соединения не роняют сервер.
 - Второй логин вытесняет первый, старый клиент не зацикливается на reconnect.
 
 ## Риски
 
-- Store-and-forward + TLS увеличивают объём MVP; не добавлять параллельные
+- Store-and-forward увеличивает объём MVP; не добавлять параллельные
   передачи и resume после рестарта сервера.
 - SQLite — один писатель; для курсовой достаточно WAL и коротких транзакций.
 - Самоподписанный сертификат требует распространения CA или fingerprint.

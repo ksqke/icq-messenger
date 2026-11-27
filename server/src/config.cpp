@@ -15,10 +15,6 @@ ServerConfig ServerConfig::defaults()
     config.port = 5555;
     config.databasePath = QStringLiteral("data/icq.db");
     config.filesRoot = QStringLiteral("data/files");
-    config.tls.enabled = true;
-    config.tls.certPath = QStringLiteral("certs/server.crt");
-    config.tls.keyPath = QStringLiteral("certs/server.key");
-    config.tls.handshakeTimeoutMs = 10'000;
     config.maxConnections = 1000;
     return config;
 }
@@ -92,40 +88,6 @@ std::optional<ServerConfig> ServerConfig::fromFile(const QString& path,
             return std::nullopt;
         }
         config.maxConnections = maxConnections;
-    }
-
-    if (root.contains(QStringLiteral("tls"))) {
-        const QJsonObject tls = root.value(QStringLiteral("tls")).toObject();
-        if (tls.contains(QStringLiteral("enabled"))) {
-            config.tls.enabled = tls.value(QStringLiteral("enabled")).toBool();
-        }
-        if (tls.contains(QStringLiteral("cert"))) {
-            config.tls.certPath = tls.value(QStringLiteral("cert")).toString();
-        }
-        if (tls.contains(QStringLiteral("key"))) {
-            config.tls.keyPath = tls.value(QStringLiteral("key")).toString();
-        }
-        if (tls.contains(QStringLiteral("handshake_timeout_ms"))) {
-            const int timeout =
-                tls.value(QStringLiteral("handshake_timeout_ms")).toInt(-1);
-            if (timeout < 1000) {
-                if (error) {
-                    *error = QStringLiteral(
-                        "tls.handshake_timeout_ms must be at least 1000");
-                }
-                return std::nullopt;
-            }
-            config.tls.handshakeTimeoutMs = timeout;
-        }
-    }
-
-    if (config.tls.enabled
-        && (config.tls.certPath.isEmpty() || config.tls.keyPath.isEmpty())) {
-        if (error) {
-            *error = QStringLiteral(
-                "tls.cert and tls.key are required when TLS is enabled");
-        }
-        return std::nullopt;
     }
 
     return config;

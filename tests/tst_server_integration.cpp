@@ -1,13 +1,9 @@
 #include <QtTest>
 
 #include <QElapsedTimer>
-#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonObject>
-#include <QProcess>
-#include <QSslCertificate>
-#include <QSslConfiguration>
-#include <QSslSocket>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 
 #include "icq/protocol.h"
@@ -35,47 +31,6 @@ using icq::server::UserRepository;
 
 namespace {
 
-bool generateCertificates(const QString& directory, QString* certPath,
-                          QString* keyPath, QString* error)
-{
-    *certPath = directory + QStringLiteral("/server.crt");
-    *keyPath = directory + QStringLiteral("/server.key");
-
-    QProcess process;
-    process.start(QStringLiteral("openssl"),
-                  QStringList{
-                      QStringLiteral("req"),
-                      QStringLiteral("-x509"),
-                      QStringLiteral("-newkey"),
-                      QStringLiteral("rsa:2048"),
-                      QStringLiteral("-nodes"),
-                      QStringLiteral("-keyout"),
-                      *keyPath,
-                      QStringLiteral("-out"),
-                      *certPath,
-                      QStringLiteral("-days"),
-                      QStringLiteral("1"),
-                      QStringLiteral("-subj"),
-                      QStringLiteral("/CN=localhost"),
-                      QStringLiteral("-addext"),
-                      QStringLiteral("subjectAltName=DNS:localhost,IP:127.0.0.1"),
-                  });
-
-    if (!process.waitForFinished(15'000)) {
-        *error = QStringLiteral("openssl did not finish");
-        return false;
-    }
-    if (process.exitCode() != 0) {
-        *error = QString::fromLocal8Bit(process.readAllStandardError());
-        return false;
-    }
-    if (!QFileInfo::exists(*certPath) || !QFileInfo::exists(*keyPath)) {
-        *error = QStringLiteral("openssl did not create certificate files");
-        return false;
-    }
-    return true;
-}
-
 QJsonObject loginPayload(qint64 uin, const QString& password)
 {
     return QJsonObject{
@@ -94,28 +49,14 @@ public:
         m_socket.abort();
     }
 
-    bool connectTo(quint16 port, const QString& caPath, QString* error)
+    bool connectTo(quint16 port, QString* error)
     {
-        const QList<QSslCertificate> certificates =
-            QSslCertificate::fromPath(caPath, QSsl::Pem);
-        if (certificates.isEmpty()) {
-            *error = QStringLiteral("cannot load CA certificate");
-            return false;
-        }
-
-        QSslConfiguration configuration =
-            QSslConfiguration::defaultConfiguration();
-        configuration.setCaCertificates(certificates);
-        configuration.setPeerVerifyMode(QSslSocket::VerifyPeer);
-        m_socket.setSslConfiguration(configuration);
-
-        m_socket.connectToHostEncrypted(QStringLiteral("127.0.0.1"), port,
-                                        QStringLiteral("localhost"));
+        m_socket.connectToHost(QStringLiteral("127.0.0.1"), port);
 
         QElapsedTimer timer;
         timer.start();
         while (timer.elapsed() < 5'000) {
-            if (m_socket.isEncrypted()) {
+            if (m_socket.state() == QAbstractSocket::ConnectedState) {
                 return true;
             }
             if (m_socket.state() == QAbstractSocket::UnconnectedState) {
@@ -125,7 +66,7 @@ public:
             QTest::qWait(10);
         }
 
-        *error = QStringLiteral("TLS handshake timeout");
+        *error = QStringLiteral("connection timeout");
         return false;
     }
 
@@ -240,7 +181,7 @@ private:
         }
     }
 
-    QSslSocket m_socket;
+    QTcpSocket m_socket;
     ProtocolCodec m_codec;
     QList<QJsonObject> m_pending;
 };
@@ -258,21 +199,13 @@ void ServerIntegrationTest::twoClientsLoginAndKick()
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
 
-    QString certPath;
-    QString keyPath;
     QString error;
-    QVERIFY2(generateCertificates(dir.path(), &certPath, &keyPath, &error),
-             qPrintable(error));
 
     ServerConfig config = ServerConfig::defaults();
     config.host = QStringLiteral("127.0.0.1");
     config.port = 0;
     config.databasePath = dir.filePath(QStringLiteral("test.db"));
     config.filesRoot = dir.filePath(QStringLiteral("files"));
-    config.tls.enabled = true;
-    config.tls.certPath = certPath;
-    config.tls.keyPath = keyPath;
-    config.tls.handshakeTimeoutMs = 5'000;
     config.maxConnections = 10;
 
     Database db;
@@ -293,8 +226,8 @@ void ServerIntegrationTest::twoClientsLoginAndKick()
 
     TestClient alice;
     TestClient bob;
-    QVERIFY2(alice.connectTo(port, certPath, &error), qPrintable(error));
-    QVERIFY2(bob.connectTo(port, certPath, &error), qPrintable(error));
+    QVERIFY2(alice.connectTo(port, &error), qPrintable(error));
+    QVERIFY2(bob.connectTo(port, &error), qPrintable(error));
 
     const auto registerAlice = alice.request(
         1, QStringLiteral("auth.register"),
@@ -424,7 +357,7 @@ void ServerIntegrationTest::twoClientsLoginAndKick()
              QStringLiteral("online"));
 
     TestClient aliceSecond;
-    QVERIFY2(aliceSecond.connectTo(port, certPath, &error), qPrintable(error));
+    QVERIFY2(aliceSecond.connectTo(port, &error), qPrintable(error));
 
     const auto loginSecond = aliceSecond.request(
         6, QStringLiteral("auth.login"),
@@ -449,7 +382,7 @@ void ServerIntegrationTest::twoClientsLoginAndKick()
     QVERIFY(aliceSecond.waitForDisconnect());
 
     TestClient probe;
-    QVERIFY2(probe.connectTo(port, certPath, &error), qPrintable(error));
+    QVERIFY2(probe.connectTo(port, &error), qPrintable(error));
     const auto pong = probe.request(
         8, QStringLiteral("system.ping"),
         QJsonObject{{QStringLiteral("ts"), 123}});

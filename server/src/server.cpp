@@ -10,15 +10,10 @@
 
 #include <QDateTime>
 #include <QDebug>
-#include <QFile>
 #include <QHostAddress>
 #include <QSqlQuery>
-#include <QSslCertificate>
-#include <QSslError>
-#include <QSslKey>
-#include <QSslServer>
-#include <QSslSocket>
 #include <QTcpServer>
+#include <QTcpSocket>
 #include <QTimer>
 
 namespace icq::server {
@@ -56,32 +51,7 @@ bool Server::start(QString* error)
         return true;
     }
 
-    if (m_config.tls.enabled && !configureTls(error)) {
-        return false;
-    }
-
-    if (m_config.tls.enabled) {
-        auto* sslServer = new QSslServer(this);
-        sslServer->setSslConfiguration(m_sslConfig);
-        sslServer->setHandshakeTimeout(m_config.tls.handshakeTimeoutMs);
-        connect(sslServer, &QSslServer::sslErrors, this,
-                [](QSslSocket* socket, const QList<QSslError>& errors) {
-                    for (const QSslError& sslError : errors) {
-                        qWarning().noquote()
-                            << "TLS handshake error:" << sslError.errorString();
-                    }
-                    if (socket) {
-                        socket->abort();
-                    }
-                });
-        m_server = sslServer;
-    } else {
-        m_server = new QTcpServer(this);
-    }
-
-    // newConnection() срабатывает на голое TCP-подключение, а у QSslServer
-    // сокет попадает в очередь только после завершения TLS-handshake.
-    // pendingConnectionAvailable() одинаково работает для обоих серверов.
+    m_server = new QTcpServer(this);
     connect(m_server, &QTcpServer::pendingConnectionAvailable,
             this, &Server::onNewConnection);
 
@@ -154,47 +124,6 @@ QString Server::errorString() const
     return m_error;
 }
 
-bool Server::configureTls(QString* error)
-{
-    const QList<QSslCertificate> certificates =
-        QSslCertificate::fromPath(m_config.tls.certPath, QSsl::Pem);
-    if (certificates.isEmpty()) {
-        m_error = QStringLiteral("cannot load TLS certificate: %1")
-                      .arg(m_config.tls.certPath);
-        if (error) {
-            *error = m_error;
-        }
-        return false;
-    }
-
-    QFile keyFile(m_config.tls.keyPath);
-    if (!keyFile.open(QIODevice::ReadOnly)) {
-        m_error = QStringLiteral("cannot open TLS key %1: %2")
-                      .arg(m_config.tls.keyPath, keyFile.errorString());
-        if (error) {
-            *error = m_error;
-        }
-        return false;
-    }
-
-    const QSslKey key(&keyFile, QSsl::Rsa, QSsl::Pem);
-    if (key.isNull()) {
-        m_error = QStringLiteral("cannot load TLS key: %1")
-                      .arg(m_config.tls.keyPath);
-        if (error) {
-            *error = m_error;
-        }
-        return false;
-    }
-
-    m_sslConfig = QSslConfiguration::defaultConfiguration();
-    m_sslConfig.setLocalCertificate(certificates.first());
-    m_sslConfig.setPrivateKey(key);
-    m_sslConfig.setProtocol(QSsl::TlsV1_2OrLater);
-    m_sslConfig.setPeerVerifyMode(QSslSocket::VerifyNone);
-    return true;
-}
-
 void Server::onNewConnection()
 {
     while (m_server && m_server->hasPendingConnections()) {
@@ -212,8 +141,8 @@ void Server::onNewConnection()
             continue;
         }
 
-        auto* connection = new ClientConnection(
-            socket, &m_dispatcher, m_config.tls.enabled, this);
+        auto* connection =
+            new ClientConnection(socket, &m_dispatcher, this);
         connect(connection, &ClientConnection::disconnected,
                 this, &Server::onConnectionDisconnected);
         m_connections.append(connection);

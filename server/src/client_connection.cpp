@@ -5,9 +5,7 @@
 #include <QAbstractSocket>
 #include <QDateTime>
 #include <QDebug>
-#include <QSslSocket>
 #include <QTcpSocket>
-#include <QTimer>
 
 namespace icq::server {
 
@@ -21,12 +19,10 @@ qint64 nowMs()
 } // namespace
 
 ClientConnection::ClientConnection(QTcpSocket* socket, Dispatcher* dispatcher,
-                                   bool tlsEnabled, QObject* parent)
+                                   QObject* parent)
     : QObject(parent)
     , m_socket(socket)
     , m_dispatcher(dispatcher)
-    , m_tlsEnabled(tlsEnabled)
-    , m_secure(!tlsEnabled)
     , m_lastActivity(nowMs())
 {
     Q_ASSERT(m_socket);
@@ -42,24 +38,6 @@ ClientConnection::ClientConnection(QTcpSocket* socket, Dispatcher* dispatcher,
                     << "socket error" << peerAddress()
                     << m_socket->errorString();
             });
-
-    if (auto* sslSocket = qobject_cast<QSslSocket*>(m_socket)) {
-        connect(sslSocket, &QSslSocket::encrypted,
-                this, &ClientConnection::onEncrypted);
-        connect(sslSocket, &QSslSocket::sslErrors,
-                this, &ClientConnection::onSslErrors);
-        m_secure = sslSocket->isEncrypted();
-    }
-
-    if (m_tlsEnabled && !m_secure) {
-        QTimer::singleShot(10'000, this, [this] {
-            if (!m_secure) {
-                qWarning().noquote()
-                    << "TLS handshake timeout for" << peerAddress();
-                abort();
-            }
-        });
-    }
 }
 
 ClientConnection::~ClientConnection() = default;
@@ -167,10 +145,6 @@ void ClientConnection::touch()
 
 void ClientConnection::onReadyRead()
 {
-    if (m_tlsEnabled && !m_secure) {
-        return;
-    }
-
     m_codec.append(m_socket->readAll());
     processBuffer();
 }
@@ -178,21 +152,6 @@ void ClientConnection::onReadyRead()
 void ClientConnection::onDisconnected()
 {
     emit disconnected(this);
-}
-
-void ClientConnection::onEncrypted()
-{
-    m_secure = true;
-    onReadyRead();
-}
-
-void ClientConnection::onSslErrors(const QList<QSslError>& errors)
-{
-    for (const QSslError& error : errors) {
-        qWarning().noquote()
-            << "TLS error for" << peerAddress() << ":" << error.errorString();
-    }
-    abort();
 }
 
 void ClientConnection::processBuffer()

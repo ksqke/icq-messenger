@@ -1,9 +1,7 @@
 #pragma once
 
 #include <QJsonObject>
-#include <QList>
 #include <QObject>
-#include <QSslError>
 #include <QString>
 
 #include "icq/protocol.h"
@@ -20,7 +18,7 @@ class ClientConnection : public QObject
 
 public:
     ClientConnection(QTcpSocket* socket, Dispatcher* dispatcher,
-                     bool tlsEnabled, QObject* parent = nullptr);
+                     QObject* parent = nullptr);
     ~ClientConnection() override;
 
     QTcpSocket* socket() const;
@@ -51,8 +49,6 @@ signals:
 private slots:
     void onReadyRead();
     void onDisconnected();
-    void onEncrypted();
-    void onSslErrors(const QList<QSslError>& errors);
 
 private:
     void processBuffer();
@@ -60,8 +56,6 @@ private:
     QTcpSocket* m_socket = nullptr;
     Dispatcher* m_dispatcher = nullptr;
     ProtocolCodec m_codec;
-    bool m_tlsEnabled = false;
-    bool m_secure = false;
 
     qint64 m_userId = 0;
     qint64 m_uin = 0;

@@ -39,24 +39,10 @@ int main(int argc, char* argv[])
         QStringList{QStringLiteral("d"), QStringLiteral("db")},
         QStringLiteral("SQLite database path (overrides config)"),
         QStringLiteral("path"));
-    const QCommandLineOption certOption(
-        QStringLiteral("cert"),
-        QStringLiteral("TLS certificate path (overrides config)"),
-        QStringLiteral("path"));
-    const QCommandLineOption keyOption(
-        QStringLiteral("key"),
-        QStringLiteral("TLS private key path (overrides config)"),
-        QStringLiteral("path"));
-    const QCommandLineOption noTlsOption(
-        QStringLiteral("no-tls"),
-        QStringLiteral("Disable TLS (development only)"));
 
     parser.addOption(configOption);
     parser.addOption(portOption);
     parser.addOption(dbOption);
-    parser.addOption(certOption);
-    parser.addOption(keyOption);
-    parser.addOption(noTlsOption);
     parser.process(app);
 
     ServerConfig config = ServerConfig::defaults();
@@ -85,15 +71,6 @@ int main(int argc, char* argv[])
     if (parser.isSet(dbOption)) {
         config.databasePath = parser.value(dbOption);
     }
-    if (parser.isSet(certOption)) {
-        config.tls.certPath = parser.value(certOption);
-    }
-    if (parser.isSet(keyOption)) {
-        config.tls.keyPath = parser.value(keyOption);
-    }
-    if (parser.isSet(noTlsOption)) {
-        config.tls.enabled = false;
-    }
 
     Database database;
     if (!database.open(config.databasePath, &error)) {
@@ -121,8 +98,7 @@ int main(int argc, char* argv[])
     qInfo().noquote()
         << "icq server listening on"
         << QStringLiteral("%1:%2").arg(config.host).arg(server.port())
-        << (config.tls.enabled ? QStringLiteral("TLS")
-                               : QStringLiteral("plaintext"));
+        << "(TCP)";
 
     return app.exec();
 }
