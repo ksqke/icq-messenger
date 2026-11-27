@@ -218,12 +218,18 @@ void TransferManager::download(qint64 transferId, const QString& filename,
             download.sha256 = payload.value(QStringLiteral("sha256"))
                                   .toString(sha256);
 
-            const QString directory = downloadDirectory();
+            QString directory = downloadDirectory();
             if (!QDir().mkpath(directory)) {
-                emit transferFailed(transferId,
-                                    QStringLiteral("не удалось создать %1")
-                                        .arg(directory));
-                return;
+                // Каталог загрузок может быть недоступен: уходим в AppData.
+                directory = QDir(QStandardPaths::writableLocation(
+                                     QStandardPaths::AppDataLocation))
+                                .filePath(QStringLiteral("downloads"));
+                if (!QDir().mkpath(directory)) {
+                    emit transferFailed(
+                        transferId,
+                        QStringLiteral("не удалось создать каталог для файлов"));
+                    return;
+                }
             }
 
             download.tempPath =

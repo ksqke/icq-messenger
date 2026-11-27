@@ -82,6 +82,21 @@ target_link_libraries(tst_files
 
 add_test(NAME tst_files COMMAND tst_files)
 
+qt_add_executable(tst_transfer_manager
+    tst_transfer_manager.cpp
+)
+
+target_link_libraries(tst_transfer_manager
+    PRIVATE
+        icq_client_core
+        icq_server_core
+        Qt6::Test
+)
+
+add_test(NAME tst_transfer_manager COMMAND tst_transfer_manager)
+set_tests_properties(tst_transfer_manager PROPERTIES TIMEOUT 60
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 qt_add_executable(tst_local_store
     tst_local_store.cpp
 )
