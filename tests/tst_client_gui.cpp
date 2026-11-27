@@ -9,6 +9,7 @@
 #include <QPointer>
 #include <QSignalSpy>
 #include <QSpinBox>
+#include <QTcpServer>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QWidget>
@@ -106,6 +107,16 @@ T* findWindow()
     return nullptr;
 }
 
+bool anyLabelContains(QWidget* root, const QString& text)
+{
+    for (QLabel* label : root->findChildren<QLabel*>()) {
+        if (label->isVisible() && label->text().contains(text)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 template <typename T>
 T* waitForWindow(int timeoutMs = 10'000)
 {
@@ -142,9 +153,14 @@ void ClientGuiTest::initTestCase()
     QVERIFY(m_dir.isValid());
 
     QString error;
+    QTcpServer probe;
+    QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+    const quint16 port = probe.serverPort();
+    probe.close();
+
     ServerConfig config = ServerConfig::defaults();
     config.host = QStringLiteral("127.0.0.1");
-    config.port = 0;
+    config.port = port;
     config.databasePath = m_dir.filePath(QStringLiteral("gui.db"));
     config.filesRoot = m_dir.filePath(QStringLiteral("files"));
     config.maxConnections = 10;
@@ -319,8 +335,45 @@ void ClientGuiTest::loginAndReceiveMessage()
     }
     QVERIFY(foundOwn);
 
-    call(hank, QStringLiteral("auth.logout"));
+    // --- Обрыв связи и автоматическое переподключение ---
+    QString reconnectError;
     hank.disconnectFromServer();
+    m_server->stop();
+
+    QVERIFY(QTest::qWaitFor(
+        [main]() {
+            return anyLabelContains(main, QStringLiteral("Переподключение"));
+        },
+        10'000));
+
+    QVERIFY2(m_server->start(&reconnectError), qPrintable(reconnectError));
+
+    QVERIFY(QTest::qWaitFor(
+        [main]() {
+            return anyLabelContains(main, QStringLiteral("подключено"));
+        },
+        20'000));
+
+    // После восстановления сессии чат по-прежнему работает.
+    ClientLink hankAgain;
+    hankAgain.connectToServer(QStringLiteral("127.0.0.1"), m_port);
+    QTRY_VERIFY(hankAgain.isConnected());
+    QVERIFY(call(hankAgain, QStringLiteral("auth.login"),
+                 loginPayload(m_hankUin, QStringLiteral("password456")))
+                .ok);
+    QVERIFY(call(hankAgain, QStringLiteral("messages.send"),
+                 QJsonObject{{QStringLiteral("to_uin"),
+                              static_cast<double>(m_ginaUin)},
+                             {QStringLiteral("client_msg_id"),
+                              QStringLiteral("gui-2")},
+                             {QStringLiteral("body"),
+                              QStringLiteral("still here?")}})
+                .ok);
+
+    QTRY_COMPARE(chat->model()->count(), 3);
+
+    call(hankAgain, QStringLiteral("auth.logout"));
+    hankAgain.disconnectFromServer();
 
     chat->close();
     main->close();

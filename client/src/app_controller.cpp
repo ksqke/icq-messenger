@@ -6,9 +6,11 @@
 #include "icq/client/contact_list_model.h"
 #include "icq/client/login_dialog.h"
 #include "icq/client/main_window.h"
+#include "icq/client/outbox.h"
 #include "icq/client/transfer_manager.h"
 
 #include <QDateTime>
+#include <algorithm>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonValue>
@@ -86,6 +88,11 @@ AppController::AppController(QObject* parent)
     : QObject(parent)
     , m_transfers(std::make_unique<TransferManager>(m_link))
 {
+    m_reconnectTimer = new QTimer(this);
+    m_reconnectTimer->setSingleShot(true);
+    connect(m_reconnectTimer, &QTimer::timeout,
+            this, &AppController::reconnectNow);
+
     connect(&m_link, &ClientLink::connected,
             this, &AppController::onConnected);
     connect(&m_link, &ClientLink::disconnected,
@@ -94,6 +101,11 @@ AppController::AppController(QObject* parent)
             this, &AppController::onEvent);
     connect(&m_link, &ClientLink::transportError, this,
             [this](const QString& message) {
+                if (m_reconnecting && !m_online) {
+                    m_reconnecting = false;
+                    scheduleReconnect();
+                    return;
+                }
                 if (m_main) {
                     m_main->showBanner(
                         QStringLiteral("Ошибка сети: %1").arg(message), true);
@@ -180,6 +192,9 @@ AppController::AppController(QObject* parent)
 
 AppController::~AppController()
 {
+    if (m_reconnectTimer) {
+        m_reconnectTimer->stop();
+    }
     qDeleteAll(m_chats);
 }
 
@@ -215,8 +230,14 @@ void AppController::onLoginRequested(const QString& host, quint16 port,
                               .arg(port));
     }
 
-    beginConnection(host, port, password,
-                    [this, uin, password]() { doLogin(uin, password); });
+    m_host = host;
+    m_port = port;
+    m_password = password;
+    m_reconnectAttempts = 0;
+    m_loggingOut = false;
+
+    beginConnection(host, port,
+                    [this, uin, password]() { doLogin(uin, password, false); });
 }
 
 void AppController::onRegisterRequested(const QString& host, quint16 port,
@@ -228,13 +249,18 @@ void AppController::onRegisterRequested(const QString& host, quint16 port,
         m_login->showInfo(QStringLiteral("Создание аккаунта…"));
     }
 
-    beginConnection(host, port, password, [this, nickname, password]() {
+    m_host = host;
+    m_port = port;
+    m_password = password;
+    m_reconnectAttempts = 0;
+    m_loggingOut = false;
+
+    beginConnection(host, port, [this, nickname, password]() {
         doRegister(nickname, password);
     });
 }
 
 void AppController::beginConnection(const QString& host, quint16 port,
-                                    const QString&,
                                     std::function<void()> onReady)
 {
     m_onConnected = std::move(onReady);
@@ -250,14 +276,29 @@ void AppController::onConnected()
     }
 }
 
-void AppController::doLogin(qint64 uin, const QString& password)
+void AppController::doLogin(qint64 uin, const QString& password,
+                            bool reconnecting)
 {
     m_link.request(
         QStringLiteral("auth.login"),
         QJsonObject{{QStringLiteral("uin"), static_cast<double>(uin)},
                     {QStringLiteral("password"), password}},
-        [this](const RpcReply& reply) {
+        [this, password, reconnecting](const RpcReply& reply) {
             if (!reply.ok) {
+                m_link.disconnectFromServer();
+                if (reconnecting) {
+                    m_reconnecting = false;
+                    m_loggingOut = true;
+                    resetSession();
+                    showLogin();
+                    if (m_login) {
+                        m_login->setBusy(false);
+                        m_login->showError(
+                            QStringLiteral("Не удалось восстановить сессию: %1")
+                                .arg(reply.errorMessage));
+                    }
+                    return;
+                }
                 if (m_login) {
                     m_login->setBusy(false);
                     m_login->showError(
@@ -266,9 +307,11 @@ void AppController::doLogin(qint64 uin, const QString& password)
                             : QStringLiteral("Не удалось войти: %1")
                                   .arg(reply.errorMessage));
                 }
-                m_link.disconnectFromServer();
                 return;
             }
+            m_password = password;
+            m_reconnecting = false;
+            m_reconnectAttempts = 0;
             enterSession(reply.payload);
         });
 }
@@ -299,7 +342,7 @@ void AppController::doRegister(const QString& nickname,
                     QStringLiteral("Аккаунт создан, ваш UIN %1. Входим…")
                         .arg(uin));
             }
-            doLogin(uin, password);
+            doLogin(uin, password, false);
         });
 }
 
@@ -324,6 +367,16 @@ void AppController::enterSession(const QJsonObject& loginPayload)
         m_login->hide();
         m_login->deleteLater();
         m_login = nullptr;
+    }
+
+    if (m_main) {
+        // Переподключение: окна уже есть, обновляем данные.
+        m_main->contacts()->setContacts(m_contacts);
+        m_main->setConnectionState(QStringLiteral("подключено"), true);
+        m_main->showBanner(QString());
+        flushOutbox();
+        loadOfflineMessages();
+        return;
     }
 
     m_main = new MainWindow(m_selfUin, m_nickname);
@@ -441,14 +494,20 @@ void AppController::enterSession(const QJsonObject& loginPayload)
     connect(m_main, &MainWindow::refreshRequested, this,
             [this]() { loadContacts(); });
     connect(m_main, &MainWindow::logoutRequested, this, [this]() {
+        m_loggingOut = true;
+        m_reconnectTimer->stop();
+        m_outbox.clear();
         m_link.request(QStringLiteral("auth.logout"), QJsonObject{},
                        [this](const RpcReply&) {
                            m_link.disconnectFromServer();
+                           resetSession();
+                           showLogin();
                        });
     });
     connect(m_main, &QObject::destroyed, this, [this]() { m_main = nullptr; });
 
     m_main->show();
+    flushOutbox();
     loadOfflineMessages();
 }
 
@@ -683,21 +742,48 @@ void AppController::sendText(qint64 peerUin, const QString& body,
     local.sentAt = nowMs();
     chat->appendMessage(local);
 
+    transmitText(peerUin, body, clientMsgId);
+}
+
+void AppController::transmitText(qint64 peerUin, const QString& body,
+                                 const QString& clientMsgId)
+{
+    if (!m_link.isConnected()) {
+        m_outbox.enqueue(Outbox::Item{peerUin, clientMsgId, body, {}, false});
+        if (ChatWindow* window = chatFor(peerUin)) {
+            window->showBanner(QStringLiteral(
+                "Нет связи: сообщение уйдёт после переподключения."));
+        }
+        return;
+    }
+
     m_link.request(
         QStringLiteral("messages.send"),
         QJsonObject{{QStringLiteral("to_uin"), static_cast<double>(peerUin)},
                     {QStringLiteral("client_msg_id"), clientMsgId},
                     {QStringLiteral("body"), body}},
-        [this, peerUin, clientMsgId](const RpcReply& reply) {
+        [this, peerUin, clientMsgId, body](const RpcReply& reply) {
             ChatWindow* window = chatFor(peerUin);
-            if (!window) {
+            if (!reply.ok) {
+                if (reply.errorCode == QLatin1String("NOT_CONNECTED")
+                    || reply.errorCode == QLatin1String("DISCONNECTED")) {
+                    m_outbox.enqueue(Outbox::Item{peerUin, clientMsgId, body,
+                                                  {}, false});
+                    if (window) {
+                        window->showBanner(QStringLiteral(
+                            "Нет связи: сообщение уйдёт после переподключения."));
+                    }
+                    return;
+                }
+                if (window) {
+                    window->showBanner(
+                        QStringLiteral("Сообщение не отправлено: %1")
+                            .arg(reply.errorMessage),
+                        true);
+                }
                 return;
             }
-            if (!reply.ok) {
-                window->showBanner(
-                    QStringLiteral("Сообщение не отправлено: %1")
-                        .arg(reply.errorMessage),
-                    true);
+            if (!window) {
                 return;
             }
             window->model()->setServerId(
@@ -728,7 +814,28 @@ void AppController::sendFile(qint64 peerUin, const QString& path,
     local.file.status = QStringLiteral("uploading");
     chat->appendMessage(local);
 
-    m_transfers->sendFile(peerUin, path, clientMsgId);
+    transmitFile(peerUin, path, clientMsgId);
+}
+
+void AppController::transmitFile(qint64 peerUin, const QString& path,
+                                 const QString& clientMsgId)
+{
+    if (!m_link.isConnected()) {
+        m_outbox.enqueue(Outbox::Item{peerUin, clientMsgId, {}, path, true});
+        if (ChatWindow* window = chatFor(peerUin)) {
+            window->showBanner(QStringLiteral(
+                "Нет связи: файл уйдёт после переподключения."));
+        }
+        return;
+    }
+
+    if (!m_transfers->sendFile(peerUin, path, clientMsgId)) {
+        if (ChatWindow* window = chatFor(peerUin)) {
+            window->showBanner(
+                QStringLiteral("Не удалось отправить файл %1").arg(path),
+                true);
+        }
+    }
 }
 
 qint64 AppController::peerOfTransfer(qint64 transferId) const
@@ -857,6 +964,9 @@ void AppController::onEvent(const QString& event, const QJsonObject& payload)
     }
 
     if (event == QLatin1String("session.replaced")) {
+        m_loggingOut = true;
+        m_reconnectTimer->stop();
+        m_outbox.clear();
         resetSession();
         showLogin();
         if (m_login) {
@@ -869,7 +979,17 @@ void AppController::onEvent(const QString& event, const QJsonObject& payload)
 
 void AppController::onDisconnected(const QString& reason)
 {
-    if (!m_online) {
+    m_online = false;
+
+    if (m_loggingOut) {
+        if (m_login) {
+            m_login->setBusy(false);
+        }
+        return;
+    }
+
+    if (!m_main) {
+        // Обрыв во время первой попытки входа.
         if (m_login) {
             m_login->setBusy(false);
             m_login->showError(
@@ -878,13 +998,59 @@ void AppController::onDisconnected(const QString& reason)
         return;
     }
 
-    m_online = false;
+    m_main->setConnectionState(QStringLiteral("соединение потеряно"), false);
+    m_main->showBanner(
+        QStringLiteral("Соединение потеряно: %1").arg(reason), true);
+    scheduleReconnect();
+}
+
+void AppController::scheduleReconnect()
+{
+    if (m_loggingOut || m_host.isEmpty() || m_port == 0 || m_online) {
+        return;
+    }
+
+    ++m_reconnectAttempts;
+    const int exponent = std::min(4, m_reconnectAttempts - 1);
+    const int delayMs = std::min(15'000, 1'000 << exponent);
+
     if (m_main) {
-        m_main->setConnectionState(QStringLiteral("соединение потеряно"),
-                                   false);
         m_main->showBanner(
-            QStringLiteral("Соединение с сервером потеряно: %1").arg(reason),
-            true);
+            QStringLiteral("Переподключение через %1 с…")
+                .arg(delayMs / 1000));
+    }
+    m_reconnectTimer->start(delayMs);
+}
+
+void AppController::reconnectNow()
+{
+    if (m_loggingOut || m_online) {
+        return;
+    }
+
+    m_reconnecting = true;
+    if (m_main) {
+        m_main->setConnectionState(QStringLiteral("переподключение…"), false);
+    }
+
+    beginConnection(m_host, m_port, [this]() {
+        doLogin(m_selfUin, m_password, true);
+    });
+}
+
+void AppController::flushOutbox()
+{
+    if (m_outbox.isEmpty()) {
+        return;
+    }
+
+    const QList<Outbox::Item> items = m_outbox.takeAll();
+    for (const Outbox::Item& item : items) {
+        if (item.isFile) {
+            transmitFile(item.peerUin, item.filePath, item.clientMsgId);
+        } else {
+            transmitText(item.peerUin, item.body, item.clientMsgId);
+        }
     }
 }
 

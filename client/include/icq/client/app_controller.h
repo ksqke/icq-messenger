@@ -10,6 +10,7 @@
 #include <functional>
 
 #include "icq/client/client_link.h"
+#include "icq/client/outbox.h"
 #include "icq/client/types.h"
 
 namespace icq::client {
@@ -41,10 +42,17 @@ private slots:
 
 private:
     void beginConnection(const QString& host, quint16 port,
-                         const QString& password,
                          std::function<void()> onReady);
-    void doLogin(qint64 uin, const QString& password);
+    void doLogin(qint64 uin, const QString& password, bool reconnecting);
     void doRegister(const QString& nickname, const QString& password);
+
+    void scheduleReconnect();
+    void reconnectNow();
+    void flushOutbox();
+    void transmitText(qint64 peerUin, const QString& body,
+                      const QString& clientMsgId);
+    void transmitFile(qint64 peerUin, const QString& path,
+                      const QString& clientMsgId);
 
     void enterSession(const QJsonObject& loginPayload);
     void loadContacts();
@@ -83,6 +91,15 @@ private:
     QString m_nickname;
     bool m_online = false;
     std::function<void()> m_onConnected;
+
+    QString m_host;
+    quint16 m_port = 0;
+    QString m_password;
+    Outbox m_outbox;
+    QTimer* m_reconnectTimer = nullptr;
+    int m_reconnectAttempts = 0;
+    bool m_loggingOut = false;
+    bool m_reconnecting = false;
 };
 
 } // namespace icq::client

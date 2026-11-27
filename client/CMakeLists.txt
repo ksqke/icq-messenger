@@ -6,6 +6,7 @@ add_library(icq_client_core STATIC
     include/icq/client/contact_list_model.h
     include/icq/client/login_dialog.h
     include/icq/client/main_window.h
+    include/icq/client/outbox.h
     include/icq/client/transfer_manager.h
     include/icq/client/types.h
     src/app_controller.cpp
@@ -15,6 +16,7 @@ add_library(icq_client_core STATIC
     src/contact_list_model.cpp
     src/login_dialog.cpp
     src/main_window.cpp
+    src/outbox.cpp
     src/transfer_manager.cpp
 )
 
