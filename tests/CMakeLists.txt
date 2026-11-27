@@ -46,6 +46,18 @@ target_link_libraries(tst_auth_service
 
 add_test(NAME tst_auth_service COMMAND tst_auth_service)
 
+qt_add_executable(tst_contacts
+    tst_contacts.cpp
+)
+
+target_link_libraries(tst_contacts
+    PRIVATE
+        icq_server_core
+        Qt6::Test
+)
+
+add_test(NAME tst_contacts COMMAND tst_contacts)
+
 qt_add_executable(tst_server_integration
     tst_server_integration.cpp
 )

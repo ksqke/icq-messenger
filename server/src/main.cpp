@@ -1,9 +1,12 @@
 #include "icq/server/auth_service.h"
 #include "icq/server/config.h"
+#include "icq/server/contact_service.h"
 #include "icq/server/database.h"
 #include "icq/server/dispatcher.h"
+#include "icq/server/presence_service.h"
 #include "icq/server/server.h"
 #include "icq/server/session_manager.h"
+#include "icq/server/user_repository.h"
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
@@ -103,9 +106,12 @@ int main(int argc, char* argv[])
     }
 
     SessionManager sessions;
-    AuthService auth(database, sessions);
-    Dispatcher dispatcher(database, auth, sessions);
-    Server server(config, database, sessions, auth, dispatcher);
+    UserRepository users(database);
+    ContactService contacts(database, sessions, users);
+    PresenceService presence(sessions, database, contacts, users);
+    AuthService auth(database, sessions, contacts, presence);
+    Dispatcher dispatcher(auth, users, contacts, presence);
+    Server server(config, database, sessions, auth, presence, dispatcher);
 
     if (!server.start(&error)) {
         qCritical().noquote() << error;

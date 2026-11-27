@@ -3,13 +3,17 @@
 #include "icq/limits.h"
 #include "icq/server/auth_service.h"
 #include "icq/server/client_connection.h"
-#include "icq/server/session_manager.h"
+#include "icq/server/contact_service.h"
+#include "icq/server/presence_service.h"
+#include "icq/server/user_repository.h"
 
 #include <QDateTime>
 #include <QDebug>
 #include <QJsonValue>
 
+#include <cmath>
 #include <exception>
+#include <optional>
 
 namespace icq::server {
 
@@ -27,14 +31,32 @@ bool isPreAuthMethod(const QString& method)
         || method == QLatin1String("system.ping");
 }
 
+std::optional<qint64> parseUin(const QJsonObject& payload,
+                               const QString& key = QStringLiteral("uin"))
+{
+    const QJsonValue value = payload.value(key);
+    if (!value.isDouble()) {
+        return std::nullopt;
+    }
+
+    const double number = value.toDouble();
+    if (!std::isfinite(number) || number < 100'000.0 || number > 999'999'999.0
+        || std::floor(number) != number) {
+        return std::nullopt;
+    }
+    return static_cast<qint64>(number);
+}
+
 } // namespace
 
-Dispatcher::Dispatcher(Database& db, AuthService& auth,
-                       SessionManager& sessions, QObject* parent)
+Dispatcher::Dispatcher(AuthService& auth, UserRepository& users,
+                       ContactService& contacts, PresenceService& presence,
+                       QObject* parent)
     : QObject(parent)
-    , m_db(db)
     , m_auth(auth)
-    , m_sessions(sessions)
+    , m_users(users)
+    , m_contacts(contacts)
+    , m_presence(presence)
 {
 }
 
@@ -184,6 +206,154 @@ void Dispatcher::handleRequest(ClientConnection* connection, quint64 id,
         connection->clearSession();
         connection->sendResponse(id);
         connection->closeAfterFlush();
+        return;
+    }
+
+    if (method == QLatin1String("users.lookup")) {
+        const auto uin = parseUin(payload);
+        if (!uin) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid UIN"));
+            return;
+        }
+
+        const auto user = m_users.byUin(*uin);
+        if (!user) {
+            connection->sendError(id, ErrorCode::UserNotFound,
+                                  QStringLiteral("user not found"));
+            return;
+        }
+
+        const qint64 ownerId = connection->userId();
+        const bool isContact = m_contacts.isContact(ownerId, user->id);
+        const QString status =
+            isContact ? m_contacts.visibleStatus(ownerId, user->id)
+                      : QStringLiteral("offline");
+
+        QJsonObject result;
+        result.insert(QStringLiteral("uin"),
+                      static_cast<double>(user->uin));
+        result.insert(QStringLiteral("nickname"), user->nickname);
+        result.insert(QStringLiteral("status"), status);
+        if (isContact && status == QLatin1String("offline")
+            && user->lastSeen) {
+            result.insert(QStringLiteral("last_seen"),
+                          static_cast<double>(*user->lastSeen));
+        } else {
+            result.insert(QStringLiteral("last_seen"), QJsonValue::Null);
+        }
+        connection->sendResponse(id, result);
+        return;
+    }
+
+    if (method == QLatin1String("presence.set_status")) {
+        const ServiceResult result = m_presence.setStatus(
+            connection->userId(),
+            payload.value(QStringLiteral("status")).toString());
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("contacts.get")) {
+        connection->sendResponse(
+            id, QJsonObject{{QStringLiteral("contacts"),
+                             m_contacts.list(connection->userId())}});
+        return;
+    }
+
+    if (method == QLatin1String("contacts.add")) {
+        const auto uin = parseUin(payload);
+        if (!uin) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid UIN"));
+            return;
+        }
+
+        const ServiceResult result = m_contacts.add(
+            connection->userId(), *uin,
+            payload.value(QStringLiteral("alias")).toString());
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("contacts.remove")) {
+        const auto uin = parseUin(payload);
+        if (!uin) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid UIN"));
+            return;
+        }
+
+        const ServiceResult result =
+            m_contacts.remove(connection->userId(), *uin);
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("contacts.rename")) {
+        const auto uin = parseUin(payload);
+        if (!uin) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid UIN"));
+            return;
+        }
+
+        const ServiceResult result = m_contacts.rename(
+            connection->userId(), *uin,
+            payload.value(QStringLiteral("alias")).toString());
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("contacts.block")) {
+        const auto uin = parseUin(payload);
+        if (!uin) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid UIN"));
+            return;
+        }
+
+        const ServiceResult result =
+            m_contacts.block(connection->userId(), *uin);
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("contacts.unblock")) {
+        const auto uin = parseUin(payload);
+        if (!uin) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid UIN"));
+            return;
+        }
+
+        const ServiceResult result =
+            m_contacts.unblock(connection->userId(), *uin);
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
         return;
     }
 

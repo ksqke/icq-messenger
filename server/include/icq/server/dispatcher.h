@@ -8,15 +8,17 @@ namespace icq::server {
 
 class AuthService;
 class ClientConnection;
-class Database;
-class SessionManager;
+class ContactService;
+class PresenceService;
+class UserRepository;
 
 class Dispatcher : public QObject
 {
     Q_OBJECT
 
 public:
-    Dispatcher(Database& db, AuthService& auth, SessionManager& sessions,
+    Dispatcher(AuthService& auth, UserRepository& users,
+               ContactService& contacts, PresenceService& presence,
                QObject* parent = nullptr);
 
     void dispatch(ClientConnection* connection, const QJsonObject& frame);
@@ -25,9 +27,10 @@ private:
     void handleRequest(ClientConnection* connection, quint64 id,
                        const QString& method, const QJsonObject& payload);
 
-    Database& m_db;
     AuthService& m_auth;
-    SessionManager& m_sessions;
+    UserRepository& m_users;
+    ContactService& m_contacts;
+    PresenceService& m_presence;
 };
 
 } // namespace icq::server

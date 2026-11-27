@@ -2,14 +2,19 @@ add_library(icq_server_core STATIC
     include/icq/server/client_connection.h
     include/icq/server/dispatcher.h
     include/icq/server/server.h
+    include/icq/server/service_result.h
+    include/icq/server/user_repository.h
     src/auth_service.cpp
     src/client_connection.cpp
     src/config.cpp
+    src/contact_service.cpp
     src/database.cpp
     src/dispatcher.cpp
     src/password.cpp
+    src/presence_service.cpp
     src/server.cpp
     src/session_manager.cpp
+    src/user_repository.cpp
 )
 
 target_include_directories(icq_server_core

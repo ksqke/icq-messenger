@@ -13,19 +13,25 @@
 #include "icq/protocol.h"
 #include "icq/server/auth_service.h"
 #include "icq/server/config.h"
+#include "icq/server/contact_service.h"
 #include "icq/server/database.h"
 #include "icq/server/dispatcher.h"
+#include "icq/server/presence_service.h"
 #include "icq/server/server.h"
 #include "icq/server/session_manager.h"
+#include "icq/server/user_repository.h"
 
 using icq::FrameResult;
 using icq::ProtocolCodec;
 using icq::server::AuthService;
+using icq::server::ContactService;
 using icq::server::Database;
 using icq::server::Dispatcher;
 using icq::server::Server;
 using icq::server::ServerConfig;
+using icq::server::PresenceService;
 using icq::server::SessionManager;
+using icq::server::UserRepository;
 
 namespace {
 
@@ -274,9 +280,12 @@ void ServerIntegrationTest::twoClientsLoginAndKick()
     QVERIFY2(db.migrate(&error), qPrintable(error));
 
     SessionManager sessions;
-    AuthService auth(db, sessions, 1000);
-    Dispatcher dispatcher(db, auth, sessions);
-    Server server(config, db, sessions, auth, dispatcher);
+    UserRepository users(db);
+    ContactService contacts(db, sessions, users);
+    PresenceService presence(sessions, db, contacts, users);
+    AuthService auth(db, sessions, contacts, presence, 1000);
+    Dispatcher dispatcher(auth, users, contacts, presence);
+    Server server(config, db, sessions, auth, presence, dispatcher);
 
     QVERIFY2(server.start(&error), qPrintable(error));
     const quint16 port = server.port();
@@ -342,6 +351,77 @@ void ServerIntegrationTest::twoClientsLoginAndKick()
         loginPayload(bobUin, QStringLiteral("password456")));
     QVERIFY(loginBob.has_value());
     QVERIFY(loginBob->value(QStringLiteral("ok")).toBool());
+
+    const auto addContact = alice.request(
+        6, QStringLiteral("contacts.add"),
+        QJsonObject{{QStringLiteral("uin"), static_cast<double>(bobUin)},
+                    {QStringLiteral("alias"), QStringLiteral("Bobby")}});
+    QVERIFY(addContact.has_value());
+    QVERIFY(addContact->value(QStringLiteral("ok")).toBool());
+    const QJsonObject contact = addContact->value(QStringLiteral("payload"))
+                                    .toObject()
+                                    .value(QStringLiteral("contact"))
+                                    .toObject();
+    QCOMPARE(static_cast<qint64>(
+                 contact.value(QStringLiteral("uin")).toDouble()),
+             bobUin);
+    QCOMPARE(contact.value(QStringLiteral("alias")).toString(),
+             QStringLiteral("Bobby"));
+    QCOMPARE(contact.value(QStringLiteral("status")).toString(),
+             QStringLiteral("online"));
+
+    const auto away = bob.request(
+        7, QStringLiteral("presence.set_status"),
+        QJsonObject{{QStringLiteral("status"), QStringLiteral("away")}});
+    QVERIFY(away.has_value());
+    QVERIFY(away->value(QStringLiteral("ok")).toBool());
+
+    const auto awayEvent = alice.waitForEvent(QStringLiteral("presence.update"));
+    QVERIFY(awayEvent.has_value());
+    QCOMPARE(static_cast<qint64>(awayEvent->value(QStringLiteral("payload"))
+                                     .toObject()
+                                     .value(QStringLiteral("uin"))
+                                     .toDouble()),
+             bobUin);
+    QCOMPARE(awayEvent->value(QStringLiteral("payload"))
+                 .toObject()
+                 .value(QStringLiteral("status"))
+                 .toString(),
+             QStringLiteral("away"));
+
+    const auto block = alice.request(
+        8, QStringLiteral("contacts.block"),
+        QJsonObject{{QStringLiteral("uin"), static_cast<double>(bobUin)}});
+    QVERIFY(block.has_value());
+    QVERIFY(block->value(QStringLiteral("ok")).toBool());
+
+    const auto dnd = bob.request(
+        9, QStringLiteral("presence.set_status"),
+        QJsonObject{{QStringLiteral("status"), QStringLiteral("dnd")}});
+    QVERIFY(dnd.has_value());
+    QVERIFY(dnd->value(QStringLiteral("ok")).toBool());
+    QVERIFY(!alice.waitForEvent(QStringLiteral("presence.update"), 300)
+                 .has_value());
+
+    const auto unblock = alice.request(
+        10, QStringLiteral("contacts.unblock"),
+        QJsonObject{{QStringLiteral("uin"), static_cast<double>(bobUin)}});
+    QVERIFY(unblock.has_value());
+    QVERIFY(unblock->value(QStringLiteral("ok")).toBool());
+
+    const auto online = bob.request(
+        11, QStringLiteral("presence.set_status"),
+        QJsonObject{{QStringLiteral("status"), QStringLiteral("online")}});
+    QVERIFY(online.has_value());
+    QVERIFY(online->value(QStringLiteral("ok")).toBool());
+
+    const auto onlineEvent = alice.waitForEvent(QStringLiteral("presence.update"));
+    QVERIFY(onlineEvent.has_value());
+    QCOMPARE(onlineEvent->value(QStringLiteral("payload"))
+                 .toObject()
+                 .value(QStringLiteral("status"))
+                 .toString(),
+             QStringLiteral("online"));
 
     TestClient aliceSecond;
     QVERIFY2(aliceSecond.connectTo(port, certPath, &error), qPrintable(error));

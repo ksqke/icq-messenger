@@ -1,11 +1,12 @@
 #include "icq/server/auth_service.h"
 
 #include "icq/limits.h"
+#include "icq/server/contact_service.h"
 #include "icq/server/database.h"
+#include "icq/server/presence_service.h"
 #include "icq/server/session_manager.h"
 
 #include <QDateTime>
-#include <QJsonArray>
 #include <QJsonValue>
 #include <QRandomGenerator>
 #include <QSqlError>
@@ -61,9 +62,12 @@ QJsonObject limitsObject()
 } // namespace
 
 AuthService::AuthService(Database& db, SessionManager& sessions,
+                         ContactService& contacts, PresenceService& presence,
                          int passwordIterations)
     : m_db(db)
     , m_sessions(sessions)
+    , m_contacts(contacts)
+    , m_presence(presence)
     , m_passwordIterations(passwordIterations)
 {
 }
@@ -211,12 +215,14 @@ AuthResult AuthService::login(qint64 uin, const QString& password,
     result.uin = uin;
     result.replaced = replaced;
     result.payload.insert(QStringLiteral("profile"), profileObject);
-    result.payload.insert(QStringLiteral("contacts"), contacts(userId));
+    result.payload.insert(QStringLiteral("contacts"), m_contacts.list(userId));
     result.payload.insert(QStringLiteral("offline_count"),
                           static_cast<double>(offlineCount(userId)));
     result.payload.insert(QStringLiteral("server_time"),
                           static_cast<double>(now));
     result.payload.insert(QStringLiteral("limits"), limitsObject());
+
+    m_presence.notifyStatus(userId);
     return result;
 }
 
@@ -235,6 +241,8 @@ void AuthService::logout(qint64 userId, ClientConnection* connection)
     update.addBindValue(nowMs());
     update.addBindValue(userId);
     update.exec();
+
+    m_presence.notifyStatus(userId);
 }
 
 QJsonObject AuthService::profile(qint64 userId) const
@@ -266,68 +274,6 @@ QJsonObject AuthService::profile(qint64 userId) const
                       static_cast<double>(query.value(3).toLongLong()));
     }
     return result;
-}
-
-QJsonArray AuthService::contacts(qint64 userId) const
-{
-    QSqlQuery query(m_db.connection());
-    query.prepare(QStringLiteral(
-        "SELECT u.id, u.uin, u.nickname, c.alias, u.last_seen, "
-        "       CASE WHEN b1.owner_id IS NULL THEN 0 ELSE 1 END, "
-        "       CASE WHEN b2.owner_id IS NULL THEN 0 ELSE 1 END "
-        "FROM contacts c "
-        "JOIN users u ON u.id = c.contact_id "
-        "LEFT JOIN blocks b1 "
-        "  ON b1.owner_id = c.owner_id AND b1.blocked_id = c.contact_id "
-        "LEFT JOIN blocks b2 "
-        "  ON b2.owner_id = c.contact_id AND b2.blocked_id = c.owner_id "
-        "WHERE c.owner_id = ? "
-        "ORDER BY u.nickname COLLATE NOCASE"));
-    query.addBindValue(userId);
-
-    QJsonArray array;
-    if (!query.exec()) {
-        return array;
-    }
-
-    while (query.next()) {
-        const qint64 contactId = query.value(0).toLongLong();
-        const bool blockedByMe = query.value(5).toInt() != 0;
-        const bool blockedMe = query.value(6).toInt() != 0;
-        const bool blocked = blockedByMe || blockedMe;
-
-        QString status = QStringLiteral("offline");
-        if (!blocked) {
-            const Session* session = m_sessions.find(contactId);
-            if (session && session->status != QLatin1String("invisible")) {
-                status = session->status;
-            }
-        }
-
-        QJsonObject contact;
-        contact.insert(QStringLiteral("uin"),
-                       static_cast<double>(query.value(1).toLongLong()));
-        contact.insert(QStringLiteral("nickname"), query.value(2).toString());
-
-        const QString alias = query.value(3).toString();
-        if (alias.isEmpty()) {
-            contact.insert(QStringLiteral("alias"), QJsonValue::Null);
-        } else {
-            contact.insert(QStringLiteral("alias"), alias);
-        }
-
-        contact.insert(QStringLiteral("status"), status);
-        if (blocked || query.value(4).isNull()) {
-            contact.insert(QStringLiteral("last_seen"), QJsonValue::Null);
-        } else {
-            contact.insert(QStringLiteral("last_seen"),
-                           static_cast<double>(query.value(4).toLongLong()));
-        }
-        contact.insert(QStringLiteral("is_blocked"), blockedByMe);
-        array.append(contact);
-    }
-
-    return array;
 }
 
 qint64 AuthService::offlineCount(qint64 userId) const

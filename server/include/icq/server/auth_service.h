@@ -1,6 +1,5 @@
 #pragma once
 
-#include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
 
@@ -10,7 +9,9 @@
 namespace icq::server {
 
 class ClientConnection;
+class ContactService;
 class Database;
+class PresenceService;
 class SessionManager;
 
 struct AuthResult {
@@ -27,6 +28,7 @@ class AuthService
 {
 public:
     AuthService(Database& db, SessionManager& sessions,
+                ContactService& contacts, PresenceService& presence,
                 int passwordIterations = kDefaultPasswordIterations);
 
     AuthResult registerUser(const QString& nickname, const QString& password);
@@ -35,12 +37,13 @@ public:
     void logout(qint64 userId, ClientConnection* connection);
 
     QJsonObject profile(qint64 userId) const;
-    QJsonArray contacts(qint64 userId) const;
     qint64 offlineCount(qint64 userId) const;
 
 private:
     Database& m_db;
     SessionManager& m_sessions;
+    ContactService& m_contacts;
+    PresenceService& m_presence;
     int m_passwordIterations;
 };
 

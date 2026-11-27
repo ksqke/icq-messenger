@@ -7,13 +7,19 @@
 #include <QTemporaryDir>
 
 #include "icq/server/auth_service.h"
+#include "icq/server/contact_service.h"
 #include "icq/server/database.h"
+#include "icq/server/presence_service.h"
 #include "icq/server/session_manager.h"
+#include "icq/server/user_repository.h"
 
 using icq::ErrorCode;
 using icq::server::AuthService;
+using icq::server::ContactService;
 using icq::server::Database;
+using icq::server::PresenceService;
 using icq::server::SessionManager;
+using icq::server::UserRepository;
 
 namespace {
 
@@ -55,7 +61,10 @@ void AuthServiceTest::registerAndLogin()
     QVERIFY2(db.migrate(&error), qPrintable(error));
 
     SessionManager sessions;
-    AuthService auth(db, sessions, 1000);
+    UserRepository users(db);
+    ContactService contacts(db, sessions, users);
+    PresenceService presence(sessions, db, contacts, users);
+    AuthService auth(db, sessions, contacts, presence, 1000);
 
     const auto registration =
         auth.registerUser(QStringLiteral("alice"), QStringLiteral("password123"));
@@ -104,7 +113,10 @@ void AuthServiceTest::rejectsInvalidRegistration()
     QVERIFY2(db.migrate(&error), qPrintable(error));
 
     SessionManager sessions;
-    AuthService auth(db, sessions, 1000);
+    UserRepository users(db);
+    ContactService contacts(db, sessions, users);
+    PresenceService presence(sessions, db, contacts, users);
+    AuthService auth(db, sessions, contacts, presence, 1000);
 
     const auto emptyNickname =
         auth.registerUser(QString(), QStringLiteral("password123"));
@@ -138,7 +150,10 @@ void AuthServiceTest::rejectsWrongPassword()
     QVERIFY2(db.migrate(&error), qPrintable(error));
 
     SessionManager sessions;
-    AuthService auth(db, sessions, 1000);
+    UserRepository users(db);
+    ContactService contacts(db, sessions, users);
+    PresenceService presence(sessions, db, contacts, users);
+    AuthService auth(db, sessions, contacts, presence, 1000);
 
     const auto registration =
         auth.registerUser(QStringLiteral("alice"), QStringLiteral("password123"));
@@ -165,7 +180,10 @@ void AuthServiceTest::logoutRemovesSession()
     QVERIFY2(db.migrate(&error), qPrintable(error));
 
     SessionManager sessions;
-    AuthService auth(db, sessions, 1000);
+    UserRepository users(db);
+    ContactService contacts(db, sessions, users);
+    PresenceService presence(sessions, db, contacts, users);
+    AuthService auth(db, sessions, contacts, presence, 1000);
 
     const auto registration =
         auth.registerUser(QStringLiteral("alice"), QStringLiteral("password123"));
@@ -193,7 +211,10 @@ void AuthServiceTest::uinIsUnique()
     QVERIFY2(db.migrate(&error), qPrintable(error));
 
     SessionManager sessions;
-    AuthService auth(db, sessions, 1000);
+    UserRepository users(db);
+    ContactService contacts(db, sessions, users);
+    PresenceService presence(sessions, db, contacts, users);
+    AuthService auth(db, sessions, contacts, presence, 1000);
 
     const auto first =
         auth.registerUser(QStringLiteral("alice"), QStringLiteral("password123"));
@@ -221,7 +242,10 @@ void AuthServiceTest::contactsSnapshot()
     QVERIFY2(db.migrate(&error), qPrintable(error));
 
     SessionManager sessions;
-    AuthService auth(db, sessions, 1000);
+    UserRepository users(db);
+    ContactService contacts(db, sessions, users);
+    PresenceService presence(sessions, db, contacts, users);
+    AuthService auth(db, sessions, contacts, presence, 1000);
 
     const auto alice =
         auth.registerUser(QStringLiteral("alice"), QStringLiteral("password123"));
@@ -255,11 +279,11 @@ void AuthServiceTest::contactsSnapshot()
     const auto login = auth.login(aliceUin, QStringLiteral("password123"), nullptr);
     QVERIFY(login.ok);
 
-    const QJsonArray contacts =
+    const QJsonArray contactList =
         login.payload.value(QStringLiteral("contacts")).toArray();
-    QCOMPARE(contacts.size(), 1);
+    QCOMPARE(contactList.size(), 1);
 
-    const QJsonObject contact = contacts.first().toObject();
+    const QJsonObject contact = contactList.first().toObject();
     QCOMPARE(static_cast<qint64>(contact.value(QStringLiteral("uin")).toDouble()),
              bobUin);
     QCOMPARE(contact.value(QStringLiteral("nickname")).toString(),

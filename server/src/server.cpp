@@ -5,6 +5,7 @@
 #include "icq/server/client_connection.h"
 #include "icq/server/database.h"
 #include "icq/server/dispatcher.h"
+#include "icq/server/presence_service.h"
 #include "icq/server/session_manager.h"
 
 #include <QDateTime>
@@ -32,12 +33,14 @@ qint64 nowMs()
 } // namespace
 
 Server::Server(ServerConfig config, Database& db, SessionManager& sessions,
-               AuthService& auth, Dispatcher& dispatcher, QObject* parent)
+               AuthService& auth, PresenceService& presence,
+               Dispatcher& dispatcher, QObject* parent)
     : QObject(parent)
     , m_config(std::move(config))
     , m_db(db)
     , m_sessions(sessions)
     , m_auth(auth)
+    , m_presence(presence)
     , m_dispatcher(dispatcher)
 {
 }
@@ -240,6 +243,8 @@ void Server::onConnectionDisconnected(ClientConnection* connection)
             update.addBindValue(nowMs());
             update.addBindValue(userId);
             update.exec();
+
+            m_presence.notifyStatus(userId);
         }
 
         qInfo().noquote()

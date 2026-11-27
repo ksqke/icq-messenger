@@ -16,6 +16,7 @@ class AuthService;
 class ClientConnection;
 class Database;
 class Dispatcher;
+class PresenceService;
 class SessionManager;
 
 class Server : public QObject
@@ -24,8 +25,8 @@ class Server : public QObject
 
 public:
     Server(ServerConfig config, Database& db, SessionManager& sessions,
-           AuthService& auth, Dispatcher& dispatcher,
-           QObject* parent = nullptr);
+           AuthService& auth, PresenceService& presence,
+           Dispatcher& dispatcher, QObject* parent = nullptr);
     ~Server() override;
 
     bool start(QString* error = nullptr);
@@ -49,6 +50,7 @@ private:
     Database& m_db;
     SessionManager& m_sessions;
     AuthService& m_auth;
+    PresenceService& m_presence;
     Dispatcher& m_dispatcher;
 
     QTcpServer* m_server = nullptr;
