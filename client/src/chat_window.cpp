@@ -169,8 +169,10 @@ QSize MessageDelegate::measure(const QStyleOptionViewItem& option,
     const int secondaryHeight =
         secondary.isEmpty() ? 0 : metaMetrics.height() + 2;
 
-    const int height = kSpacing + metaHeight + 2 + primaryHeight
-        + secondaryHeight + 2 * kPadding + kSpacing;
+    // Высота должна совпадать с тем, что рисует paint(): пузырь плюс отступы.
+    const int bubbleHeight = metaHeight + 2 + primaryHeight + secondaryHeight
+        + 2 * kPadding;
+    const int height = kSpacing + bubbleHeight + kPadding + kSpacing;
     return QSize(available, height);
 }
 

@@ -1,6 +1,7 @@
 #include <QtTest>
 
 #include <QApplication>
+#include <QDir>
 #include <QEventLoop>
 #include <QJsonObject>
 #include <QLabel>
@@ -339,6 +340,15 @@ void ClientGuiTest::loginAndReceiveMessage()
         }
     }
     QVERIFY(foundOwn);
+
+    // Скриншоты для ручной проверки вёрстки (включаются переменной среды).
+    const QString shotDir =
+        QString::fromUtf8(qgetenv("ICQ_TEST_SCREENSHOT_DIR"));
+    if (!shotDir.isEmpty()) {
+        QDir().mkpath(shotDir);
+        main->grab().save(QDir(shotDir).filePath(QStringLiteral("main.png")));
+        chat->grab().save(QDir(shotDir).filePath(QStringLiteral("chat.png")));
+    }
 
     // --- Обрыв связи и автоматическое переподключение ---
     QString reconnectError;
