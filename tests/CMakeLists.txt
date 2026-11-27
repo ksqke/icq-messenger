@@ -82,6 +82,36 @@ target_link_libraries(tst_files
 
 add_test(NAME tst_files COMMAND tst_files)
 
+qt_add_executable(tst_client_link
+    tst_client_link.cpp
+)
+
+target_link_libraries(tst_client_link
+    PRIVATE
+        icq_client_core
+        icq_server_core
+        Qt6::Test
+)
+
+add_test(NAME tst_client_link COMMAND tst_client_link)
+set_tests_properties(tst_client_link PROPERTIES TIMEOUT 30
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+qt_add_executable(tst_client_gui
+    tst_client_gui.cpp
+)
+
+target_link_libraries(tst_client_gui
+    PRIVATE
+        icq_client_core
+        icq_server_core
+        Qt6::Test
+)
+
+add_test(NAME tst_client_gui COMMAND tst_client_gui)
+set_tests_properties(tst_client_gui PROPERTIES TIMEOUT 60
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 qt_add_executable(tst_server_integration
     tst_server_integration.cpp
 )

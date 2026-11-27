@@ -18,6 +18,7 @@ TCP, length-prefixed JSON, SQLite.
 
 - [protocol.md](protocol.md) — конверт, методы, события, ошибки.
 - [files.md](files.md) — store-and-forward файлы, состояния, квоты.
+- [client.md](client.md) — клиент: окна, модели, передачи файлов.
 
 ## MVP
 
@@ -59,6 +60,16 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
+Запуск:
+
+```bash
+./build/server/icq_server --config server/config.example.json
+./build/client/icq_client
+```
+
+Клиент по умолчанию подключается к `127.0.0.1:5555`; адрес и порт можно
+изменить в окне входа.
+
 Требуется CMake 3.21+ и Qt 6.5+.
 
 ## Этапы
@@ -69,7 +80,8 @@ ctest --test-dir build --output-on-failure
 4. ✅ Контакты + presence + блокировки.
 5. ✅ Сообщения online/offline + ACK + идемпотентность.
 6. ✅ Файлы: upload → storage → download, checksum, квоты, очистка.
-7. ⏳ Клиент: GUI, контроллеры, локальная БД, reconnect.
+7. 🚧 Клиент: GUI, контроллеры, файлы — готово; локальная БД, outbox и
+   reconnect — в работе.
 8. ⏳ Тесты, логи, документация, демо.
 
 ## Критерии приёмки
