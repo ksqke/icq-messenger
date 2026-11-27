@@ -10,6 +10,7 @@ add_library(icq_server_core STATIC
     src/contact_service.cpp
     src/database.cpp
     src/dispatcher.cpp
+    src/message_service.cpp
     src/password.cpp
     src/presence_service.cpp
     src/server.cpp

@@ -58,6 +58,18 @@ target_link_libraries(tst_contacts
 
 add_test(NAME tst_contacts COMMAND tst_contacts)
 
+qt_add_executable(tst_messages
+    tst_messages.cpp
+)
+
+target_link_libraries(tst_messages
+    PRIVATE
+        icq_server_core
+        Qt6::Test
+)
+
+add_test(NAME tst_messages COMMAND tst_messages)
+
 qt_add_executable(tst_server_integration
     tst_server_integration.cpp
 )

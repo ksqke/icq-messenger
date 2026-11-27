@@ -3,6 +3,7 @@
 #include "icq/server/contact_service.h"
 #include "icq/server/database.h"
 #include "icq/server/dispatcher.h"
+#include "icq/server/message_service.h"
 #include "icq/server/presence_service.h"
 #include "icq/server/server.h"
 #include "icq/server/session_manager.h"
@@ -86,8 +87,9 @@ int main(int argc, char* argv[])
     UserRepository users(database);
     ContactService contacts(database, sessions, users);
     PresenceService presence(sessions, database, contacts, users);
+    MessageService messages(database, sessions, users, contacts);
     AuthService auth(database, sessions, contacts, presence);
-    Dispatcher dispatcher(auth, users, contacts, presence);
+    Dispatcher dispatcher(auth, users, contacts, presence, messages);
     Server server(config, database, sessions, auth, presence, dispatcher);
 
     if (!server.start(&error)) {

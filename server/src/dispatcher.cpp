@@ -4,11 +4,13 @@
 #include "icq/server/auth_service.h"
 #include "icq/server/client_connection.h"
 #include "icq/server/contact_service.h"
+#include "icq/server/message_service.h"
 #include "icq/server/presence_service.h"
 #include "icq/server/user_repository.h"
 
 #include <QDateTime>
 #include <QDebug>
+#include <QJsonArray>
 #include <QJsonValue>
 
 #include <cmath>
@@ -47,16 +49,35 @@ std::optional<qint64> parseUin(const QJsonObject& payload,
     return static_cast<qint64>(number);
 }
 
+std::optional<qint64> parseOptionalId(const QJsonObject& payload,
+                                      const QString& key)
+{
+    const QJsonValue value = payload.value(key);
+    if (value.isUndefined() || value.isNull()) {
+        return std::nullopt;
+    }
+    if (!value.isDouble()) {
+        return std::nullopt;
+    }
+
+    const double number = value.toDouble();
+    if (!std::isfinite(number) || number < 0 || std::floor(number) != number) {
+        return std::nullopt;
+    }
+    return static_cast<qint64>(number);
+}
+
 } // namespace
 
 Dispatcher::Dispatcher(AuthService& auth, UserRepository& users,
                        ContactService& contacts, PresenceService& presence,
-                       QObject* parent)
+                       MessageService& messages, QObject* parent)
     : QObject(parent)
     , m_auth(auth)
     , m_users(users)
     , m_contacts(contacts)
     , m_presence(presence)
+    , m_messages(messages)
 {
 }
 
@@ -349,6 +370,112 @@ void Dispatcher::handleRequest(ClientConnection* connection, quint64 id,
 
         const ServiceResult result =
             m_contacts.unblock(connection->userId(), *uin);
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("messages.send")) {
+        const auto toUin = parseUin(payload, QStringLiteral("to_uin"));
+        if (!toUin) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid to_uin"));
+            return;
+        }
+
+        const ServiceResult result = m_messages.send(
+            connection->userId(), *toUin,
+            payload.value(QStringLiteral("client_msg_id")).toString(),
+            payload.value(QStringLiteral("body")).toString());
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("messages.offline")) {
+        const ServiceResult result = m_messages.offline(
+            connection->userId(),
+            parseOptionalId(payload, QStringLiteral("after_id")),
+            payload.value(QStringLiteral("limit")).toInt(0));
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("messages.history")) {
+        const auto peerUin = parseUin(payload, QStringLiteral("peer_uin"));
+        if (!peerUin) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid peer_uin"));
+            return;
+        }
+
+        const ServiceResult result = m_messages.history(
+            connection->userId(), *peerUin,
+            parseOptionalId(payload, QStringLiteral("before_id")),
+            payload.value(QStringLiteral("limit")).toInt(0));
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("messages.delivered")) {
+        const QJsonValue idsValue = payload.value(QStringLiteral("server_ids"));
+        if (!idsValue.isArray()) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("server_ids must be an array"));
+            return;
+        }
+
+        QList<qint64> serverIds;
+        const QJsonArray ids = idsValue.toArray();
+        for (const QJsonValue& value : ids) {
+            const auto serverId = parseOptionalId(
+                QJsonObject{{QStringLiteral("id"), value}},
+                QStringLiteral("id"));
+            if (!serverId) {
+                connection->sendError(
+                    id, ErrorCode::ValidationFailed,
+                    QStringLiteral("server_ids must contain integers"));
+                return;
+            }
+            serverIds.append(*serverId);
+        }
+
+        const ServiceResult result =
+            m_messages.delivered(connection->userId(), serverIds);
+        if (!result.ok) {
+            connection->sendError(id, result.code, result.message);
+            return;
+        }
+        connection->sendResponse(id, result.payload);
+        return;
+    }
+
+    if (method == QLatin1String("messages.read")) {
+        const auto peerUin = parseUin(payload, QStringLiteral("peer_uin"));
+        const auto upTo = parseOptionalId(
+            payload, QStringLiteral("up_to_server_id"));
+        if (!peerUin || !upTo) {
+            connection->sendError(id, ErrorCode::ValidationFailed,
+                                  QStringLiteral("invalid read cursor"));
+            return;
+        }
+
+        const ServiceResult result =
+            m_messages.read(connection->userId(), *peerUin, *upTo);
         if (!result.ok) {
             connection->sendError(id, result.code, result.message);
             return;

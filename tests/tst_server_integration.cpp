@@ -12,6 +12,7 @@
 #include "icq/server/contact_service.h"
 #include "icq/server/database.h"
 #include "icq/server/dispatcher.h"
+#include "icq/server/message_service.h"
 #include "icq/server/presence_service.h"
 #include "icq/server/server.h"
 #include "icq/server/session_manager.h"
@@ -23,6 +24,7 @@ using icq::server::AuthService;
 using icq::server::ContactService;
 using icq::server::Database;
 using icq::server::Dispatcher;
+using icq::server::MessageService;
 using icq::server::Server;
 using icq::server::ServerConfig;
 using icq::server::PresenceService;
@@ -216,8 +218,9 @@ void ServerIntegrationTest::twoClientsLoginAndKick()
     UserRepository users(db);
     ContactService contacts(db, sessions, users);
     PresenceService presence(sessions, db, contacts, users);
+    MessageService messages(db, sessions, users, contacts);
     AuthService auth(db, sessions, contacts, presence, 1000);
-    Dispatcher dispatcher(auth, users, contacts, presence);
+    Dispatcher dispatcher(auth, users, contacts, presence, messages);
     Server server(config, db, sessions, auth, presence, dispatcher);
 
     QVERIFY2(server.start(&error), qPrintable(error));
@@ -356,6 +359,88 @@ void ServerIntegrationTest::twoClientsLoginAndKick()
                  .toString(),
              QStringLiteral("online"));
 
+    const auto sendMessage = alice.request(
+        12, QStringLiteral("messages.send"),
+        QJsonObject{
+            {QStringLiteral("to_uin"), static_cast<double>(bobUin)},
+            {QStringLiteral("client_msg_id"), QStringLiteral("itest-1")},
+            {QStringLiteral("body"), QStringLiteral("hi bob")}});
+    QVERIFY(sendMessage.has_value());
+    QVERIFY(sendMessage->value(QStringLiteral("ok")).toBool());
+    const qint64 serverId = static_cast<qint64>(
+        sendMessage->value(QStringLiteral("payload"))
+            .toObject()
+            .value(QStringLiteral("server_id"))
+            .toDouble());
+    QVERIFY(serverId > 0);
+
+    const auto newEvent = bob.waitForEvent(QStringLiteral("message.new"));
+    QVERIFY(newEvent.has_value());
+    const QJsonObject newMessage = newEvent->value(QStringLiteral("payload"))
+                                       .toObject()
+                                       .value(QStringLiteral("message"))
+                                       .toObject();
+    QCOMPARE(static_cast<qint64>(
+                 newMessage.value(QStringLiteral("server_id")).toDouble()),
+             serverId);
+    QCOMPARE(static_cast<qint64>(
+                 newMessage.value(QStringLiteral("from_uin")).toDouble()),
+             aliceUin);
+    QCOMPARE(newMessage.value(QStringLiteral("body")).toString(),
+             QStringLiteral("hi bob"));
+
+    const auto delivered = bob.request(
+        12, QStringLiteral("messages.delivered"),
+        QJsonObject{{QStringLiteral("server_ids"),
+                     QJsonArray{static_cast<double>(serverId)}}});
+    QVERIFY(delivered.has_value());
+    QVERIFY(delivered->value(QStringLiteral("ok")).toBool());
+
+    const auto deliveredEvent =
+        alice.waitForEvent(QStringLiteral("message.delivered"));
+    QVERIFY(deliveredEvent.has_value());
+    QCOMPARE(static_cast<qint64>(
+                 deliveredEvent->value(QStringLiteral("payload"))
+                     .toObject()
+                     .value(QStringLiteral("peer_uin"))
+                     .toDouble()),
+             bobUin);
+    const QJsonArray deliveredItems =
+        deliveredEvent->value(QStringLiteral("payload"))
+            .toObject()
+            .value(QStringLiteral("items"))
+            .toArray();
+    QCOMPARE(deliveredItems.size(), 1);
+    QCOMPARE(static_cast<qint64>(
+                 deliveredItems.first()
+                     .toObject()
+                     .value(QStringLiteral("server_id"))
+                     .toDouble()),
+             serverId);
+
+    const auto read = bob.request(
+        13, QStringLiteral("messages.read"),
+        QJsonObject{
+            {QStringLiteral("peer_uin"), static_cast<double>(aliceUin)},
+            {QStringLiteral("up_to_server_id"),
+             static_cast<double>(serverId)}});
+    QVERIFY(read.has_value());
+    QVERIFY(read->value(QStringLiteral("ok")).toBool());
+    QCOMPARE(read->value(QStringLiteral("payload"))
+                 .toObject()
+                 .value(QStringLiteral("updated"))
+                 .toInt(),
+             1);
+
+    const auto readEvent = alice.waitForEvent(QStringLiteral("message.read"));
+    QVERIFY(readEvent.has_value());
+    QCOMPARE(static_cast<qint64>(
+                 readEvent->value(QStringLiteral("payload"))
+                     .toObject()
+                     .value(QStringLiteral("up_to_server_id"))
+                     .toDouble()),
+             serverId);
+
     TestClient aliceSecond;
     QVERIFY2(aliceSecond.connectTo(port, &error), qPrintable(error));
 
@@ -380,6 +465,78 @@ void ServerIntegrationTest::twoClientsLoginAndKick()
     QVERIFY(logout.has_value());
     QVERIFY(logout->value(QStringLiteral("ok")).toBool());
     QVERIFY(aliceSecond.waitForDisconnect());
+
+    // Alice офлайн: сообщение от Bob должно попасть в offline-очередь.
+    const auto offlineSend = bob.request(
+        14, QStringLiteral("messages.send"),
+        QJsonObject{
+            {QStringLiteral("to_uin"), static_cast<double>(aliceUin)},
+            {QStringLiteral("client_msg_id"), QStringLiteral("itest-offline")},
+            {QStringLiteral("body"), QStringLiteral("offline hi")}});
+    QVERIFY(offlineSend.has_value());
+    QVERIFY(offlineSend->value(QStringLiteral("ok")).toBool());
+    const qint64 offlineId = static_cast<qint64>(
+        offlineSend->value(QStringLiteral("payload"))
+            .toObject()
+            .value(QStringLiteral("server_id"))
+            .toDouble());
+
+    TestClient aliceThird;
+    QVERIFY2(aliceThird.connectTo(port, &error), qPrintable(error));
+    const auto loginThird = aliceThird.request(
+        1, QStringLiteral("auth.login"),
+        loginPayload(aliceUin, QStringLiteral("password123")));
+    QVERIFY(loginThird.has_value());
+    QVERIFY(loginThird->value(QStringLiteral("ok")).toBool());
+    QCOMPARE(loginThird->value(QStringLiteral("payload"))
+                 .toObject()
+                 .value(QStringLiteral("offline_count"))
+                 .toInt(),
+             1);
+
+    const auto offline = aliceThird.request(
+        2, QStringLiteral("messages.offline"), QJsonObject{});
+    QVERIFY(offline.has_value());
+    QVERIFY(offline->value(QStringLiteral("ok")).toBool());
+    const QJsonArray offlineMessages =
+        offline->value(QStringLiteral("payload"))
+            .toObject()
+            .value(QStringLiteral("messages"))
+            .toArray();
+    QCOMPARE(offlineMessages.size(), 1);
+    QCOMPARE(static_cast<qint64>(
+                 offlineMessages.first()
+                     .toObject()
+                     .value(QStringLiteral("server_id"))
+                     .toDouble()),
+             offlineId);
+    QCOMPARE(offlineMessages.first()
+                 .toObject()
+                 .value(QStringLiteral("body"))
+                 .toString(),
+             QStringLiteral("offline hi"));
+
+    const auto offlineDelivered = aliceThird.request(
+        3, QStringLiteral("messages.delivered"),
+        QJsonObject{{QStringLiteral("server_ids"),
+                     QJsonArray{static_cast<double>(offlineId)}}});
+    QVERIFY(offlineDelivered.has_value());
+    QVERIFY(offlineDelivered->value(QStringLiteral("ok")).toBool());
+
+    const auto offlineReceipt =
+        bob.waitForEvent(QStringLiteral("message.delivered"));
+    QVERIFY(offlineReceipt.has_value());
+    QCOMPARE(static_cast<qint64>(
+                 offlineReceipt->value(QStringLiteral("payload"))
+                     .toObject()
+                     .value(QStringLiteral("peer_uin"))
+                     .toDouble()),
+             aliceUin);
+
+    const auto thirdLogout = aliceThird.request(
+        4, QStringLiteral("auth.logout"), QJsonObject{});
+    QVERIFY(thirdLogout.has_value());
+    QVERIFY(thirdLogout->value(QStringLiteral("ok")).toBool());
 
     TestClient probe;
     QVERIFY2(probe.connectTo(port, &error), qPrintable(error));
