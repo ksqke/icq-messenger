@@ -1,5 +1,6 @@
 #include <QtTest>
 
+#include <QDir>
 #include <QListView>
 #include <QScrollBar>
 
@@ -33,6 +34,7 @@ private slots:
     void longMessageWraps();
     void unbrokenTokenWraps();
     void rowsNeverExceedViewport();
+    void renderSampleForInspection();
 };
 
 void ChatLayoutTest::shortMessageFitsMetaAndText()
@@ -135,6 +137,41 @@ void ChatLayoutTest::rowsNeverExceedViewport()
     // Перенос строк обязателен: горизонтальной прокрутки быть не должно.
     QCOMPARE(view->horizontalScrollBar()->maximum(), 0);
     QVERIFY(view->verticalScrollBar()->maximum() >= 0);
+}
+
+void ChatLayoutTest::renderSampleForInspection()
+{
+    const QString shotDir =
+        QString::fromUtf8(qgetenv("ICQ_LAYOUT_SCREENSHOT_DIR"));
+    if (shotDir.isEmpty()) {
+        QSKIP("ICQ_LAYOUT_SCREENSHOT_DIR is not set");
+    }
+
+    ChatWindow window(100, 200, QStringLiteral("Peer"));
+    window.resize(760, 620);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    window.appendMessage(makeMessage(200, QStringLiteral("ok"), now));
+    window.appendMessage(makeMessage(100, QStringLiteral("ok"), now + 1000));
+    window.appendMessage(makeMessage(
+        200,
+        QStringLiteral("Длинное сообщение с пробелами, которое должно "
+                       "переноситься на несколько строк, а не обрезаться. ")
+            .repeated(3),
+        now + 2000));
+    window.appendMessage(makeMessage(100, QString(300, QLatin1Char('x')),
+                                     now + 3000));
+    window.appendMessage(makeMessage(
+        200, QStringLiteral("Сообщение вчерашнего дня"), now - 24 * 3600 * 1000));
+
+    // Даём списку разложить элементы.
+    QTest::qWait(100);
+
+    QDir().mkpath(shotDir);
+    QVERIFY(window.grab().save(
+        QDir(shotDir).filePath(QStringLiteral("layout.png"))));
 }
 
 QTEST_MAIN(ChatLayoutTest)
