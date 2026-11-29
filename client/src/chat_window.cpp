@@ -2,6 +2,7 @@
 
 #include "icq/client/chat_model.h"
 
+#include <QAbstractItemView>
 #include <QCloseEvent>
 #include <QDateTime>
 #include <QFileDialog>
@@ -15,7 +16,10 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QTextLayout>
+#include <QTextOption>
 #include <QTimeZone>
+#include <QtMath>
 #include <QUuid>
 #include <QVBoxLayout>
 #include <QDesktopServices>
@@ -46,10 +50,13 @@ QString timeText(qint64 sentAt)
     if (sentAt <= 0) {
         return QStringLiteral("…");
     }
-    return QDateTime::fromMSecsSinceEpoch(sentAt, QTimeZone::UTC)
-        .toLocalTime()
-        .time()
-        .toString(QStringLiteral("HH:mm"));
+    const QDateTime moment =
+        QDateTime::fromMSecsSinceEpoch(sentAt, QTimeZone::UTC).toLocalTime();
+    if (moment.date() == QDate::currentDate()) {
+        return moment.time().toString(QStringLiteral("HH:mm"));
+    }
+    // Для старых сообщений показываем дату, иначе время неоднозначно.
+    return moment.toString(QStringLiteral("dd.MM HH:mm"));
 }
 
 QString fileStatus(const ChatMessage& message)
@@ -92,6 +99,73 @@ QString fileStatus(const ChatMessage& message)
     return file.status;
 }
 
+QFont primaryFont(const QFont& base, bool isFile)
+{
+    if (!isFile) {
+        return base;
+    }
+    QFont bold = base;
+    bold.setBold(true);
+    return bold;
+}
+
+// Ширина самой длинной строки без переносов.
+int naturalWidth(const QString& text, const QFontMetrics& metrics)
+{
+    int width = 0;
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (const QString& line : lines) {
+        width = qMax(width, metrics.horizontalAdvance(line));
+    }
+    return width;
+}
+
+// QTextLayout не копируется, поэтому раскладка строится на месте.
+void layoutText(QTextLayout* layout, const QString& text, const QFont& font,
+                int width)
+{
+    layout->setText(text);
+    layout->setFont(font);
+
+    QTextOption option;
+    // Ломаем и по словам, и внутри длинных слов/ссылок.
+    option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    layout->setTextOption(option);
+
+    layout->beginLayout();
+    qreal y = 0;
+    for (;;) {
+        QTextLine line = layout->createLine();
+        if (!line.isValid()) {
+            break;
+        }
+        line.setLineWidth(qMax(1, width));
+        line.setPosition(QPointF(0, y));
+        y += line.height();
+    }
+    layout->endLayout();
+}
+
+int wrappedHeight(const QString& text, const QFont& font, int width)
+{
+    QTextLayout layout;
+    layoutText(&layout, text, font, width);
+
+    int height = 0;
+    for (int i = 0; i < layout.lineCount(); ++i) {
+        height += qCeil(layout.lineAt(i).height());
+    }
+    return height;
+}
+
+void drawWrapped(QPainter* painter, const QString& text, const QFont& font,
+                 int width, const QPoint& topLeft)
+{
+    QTextLayout layout;
+    layoutText(&layout, text, font, width);
+    layout.draw(painter, QPointF(topLeft));
+}
+
 ChatMessage messageFromIndex(const QModelIndex& index)
 {
     ChatMessage message;
@@ -122,64 +196,131 @@ MessageDelegate::MessageDelegate(qint64 selfUin, QString peerName,
 {
 }
 
-QSize MessageDelegate::measure(const QStyleOptionViewItem& option,
-                               const QModelIndex& index) const
+namespace {
+
+// Геометрия одного пузыря: считается одинаково для sizeHint и paint.
+struct BubbleGeometry {
+    QString meta;
+    QString primary;
+    QString secondary;
+    QFont primary_font;
+    QFont meta_font;
+    int contentWidth = 0;
+    int metaHeight = 0;
+    int primaryHeight = 0;
+    int secondaryHeight = 0;
+    int bubbleWidth = 0;
+    int bubbleHeight = 0;
+    int itemHeight = 0;
+};
+
+int availableWidth(const QStyleOptionViewItem& option)
 {
-    const ChatMessage message = messageFromIndex(index);
-    const bool isFile = message.isFile;
-    const QString body = message.body;
-    const QString filename = message.file.filename;
-    const qint64 size = message.file.size;
-
-    const int available = option.widget
-        ? option.widget->width() - 2 * kMargin
-        : 480;
-    const int maxBubble = qMax(180, static_cast<int>(available * 0.72));
-
-    QFont bodyFont = option.font;
-    QFont metaFont = option.font;
-    metaFont.setPointSizeF(qMax(7.0, option.font.pointSizeF() - 1.5));
-
-    const QFontMetrics bodyMetrics(bodyFont);
-    const QFontMetrics metaMetrics(metaFont);
-
-    const QString primary =
-        isFile ? QStringLiteral("📎 ") + filename : body;
-    const QString secondary = isFile
-        ? QStringLiteral("%1 · %2").arg(humanSize(size), fileStatus(message))
-        : QString();
-
-    const int primaryWidth = bodyMetrics.boundingRect(
-        QRect(0, 0, maxBubble, 10000),
-        Qt::TextWordWrap,
-        primary).width();
-    const int secondaryWidth = secondary.isEmpty()
-        ? 0
-        : metaMetrics.horizontalAdvance(secondary);
-
-    const int bubbleWidth = qMin(maxBubble,
-                                 qMax(primaryWidth, secondaryWidth)
-                                     + 2 * kPadding);
-
-    const int primaryHeight = bodyMetrics.boundingRect(
-        QRect(0, 0, bubbleWidth - 2 * kPadding, 10000),
-        Qt::TextWordWrap,
-        primary).height();
-    const int metaHeight = metaMetrics.height();
-    const int secondaryHeight =
-        secondary.isEmpty() ? 0 : metaMetrics.height() + 2;
-
-    // Высота должна совпадать с тем, что рисует paint(): пузырь плюс отступы.
-    const int bubbleHeight = metaHeight + 2 + primaryHeight + secondaryHeight
-        + 2 * kPadding;
-    const int height = kSpacing + bubbleHeight + kPadding + kSpacing;
-    return QSize(available, height);
+    // Ширину берём у viewport: ширина самого view включает рамку и полосу
+    // прокрутки, из-за чего пузырь мог вылезти за край.
+    if (const auto* view =
+            qobject_cast<const QAbstractItemView*>(option.widget)) {
+        return qMax(120, view->viewport()->width() - 2 * kMargin);
+    }
+    if (option.widget) {
+        return qMax(120, option.widget->width() - 2 * kMargin);
+    }
+    return qMax(120, option.rect.width() - 2 * kMargin);
 }
+
+BubbleGeometry computeBubble(const QStyleOptionViewItem& option,
+                             const ChatMessage& message, bool own,
+                             const QString& peerName)
+{
+    BubbleGeometry geometry;
+
+    geometry.primary_font = primaryFont(option.font, message.isFile);
+    geometry.meta_font = option.font;
+    geometry.meta_font.setPointSizeF(
+        qMax(7.0, option.font.pointSizeF() - 1.5));
+
+    const QFontMetrics primaryMetrics(geometry.primary_font);
+    const QFontMetrics metaMetrics(geometry.meta_font);
+
+    geometry.meta = own ? QStringLiteral("Вы") : peerName;
+    geometry.meta += QStringLiteral(" · ") + timeText(message.sentAt);
+    if (own) {
+        if (message.read) {
+            geometry.meta += QStringLiteral("  ✓✓");
+        } else if (message.delivered) {
+            geometry.meta += QStringLiteral("  ✓");
+        } else {
+            geometry.meta += QStringLiteral("  🕓");
+        }
+    }
+
+    geometry.primary = message.isFile
+        ? QStringLiteral("📎 ") + message.file.filename
+        : message.body;
+    geometry.secondary =
+        message.isFile
+            ? QStringLiteral("%1 · %2").arg(humanSize(message.file.size),
+                                            fileStatus(message))
+            : QString();
+
+    const int available = availableWidth(option);
+    // Пузырь не шире окна даже в очень узком чате.
+    const int maxBubbleWidth =
+        qMin(640, qMax(160, static_cast<int>(available * 0.80)));
+    const int maxContentWidth = qMax(80, maxBubbleWidth - 2 * kPadding);
+
+    const int metaWidth = metaMetrics.horizontalAdvance(geometry.meta);
+    const int secondaryWidth = geometry.secondary.isEmpty()
+        ? 0
+        : metaMetrics.horizontalAdvance(geometry.secondary);
+    const int natural = naturalWidth(geometry.primary, primaryMetrics);
+
+    // Пузырь не может быть уже строки с именем и временем, иначе она
+    // обрезается; и не шире допустимого максимума.
+    geometry.contentWidth = qMin(
+        maxContentWidth,
+        qMax(natural, qMax(metaWidth, secondaryWidth)));
+
+    geometry.metaHeight = metaMetrics.height();
+    geometry.primaryHeight = qMax(
+        geometry.metaHeight,
+        wrappedHeight(geometry.primary, geometry.primary_font,
+                      geometry.contentWidth));
+    geometry.secondaryHeight =
+        geometry.secondary.isEmpty()
+            ? 0
+            : wrappedHeight(geometry.secondary, geometry.meta_font,
+                            geometry.contentWidth)
+                + 2;
+
+    geometry.bubbleWidth = geometry.contentWidth + 2 * kPadding;
+    geometry.bubbleHeight = kPadding + geometry.metaHeight + 2
+        + geometry.primaryHeight + geometry.secondaryHeight + kPadding;
+    geometry.itemHeight = kSpacing + geometry.bubbleHeight + kSpacing;
+    return geometry;
+}
+
+} // namespace
 
 QSize MessageDelegate::sizeHint(const QStyleOptionViewItem& option,
                                 const QModelIndex& index) const
 {
-    return measure(option, index);
+    const ChatMessage message = messageFromIndex(index);
+    const bool own = message.fromUin == m_selfUin;
+    const BubbleGeometry geometry =
+        computeBubble(option, message, own, m_peerName);
+
+    int width = option.rect.width();
+    if (const auto* view =
+            qobject_cast<const QAbstractItemView*>(option.widget)) {
+        width = view->viewport()->width();
+    } else if (width <= 0 && option.widget) {
+        width = option.widget->width();
+    }
+    if (width <= 0) {
+        width = geometry.bubbleWidth + 2 * kMargin;
+    }
+    return QSize(width, geometry.itemHeight);
 }
 
 void MessageDelegate::paint(QPainter* painter,
@@ -188,70 +329,25 @@ void MessageDelegate::paint(QPainter* painter,
 {
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing);
+    painter->setRenderHint(QPainter::TextAntialiasing);
 
     const ChatMessage message = messageFromIndex(index);
     const bool own = message.fromUin == m_selfUin;
-    const bool isFile = message.isFile;
-    const QString body = message.body;
-    const QString filename = message.file.filename;
-    const qint64 size = message.file.size;
-    const qint64 sentAt = message.sentAt;
-    const bool delivered = message.delivered;
-    const bool read = message.read;
+    const BubbleGeometry geometry =
+        computeBubble(option, message, own, m_peerName);
 
-    const int available = option.widget
-        ? option.widget->width() - 2 * kMargin
-        : option.rect.width() - 2 * kMargin;
-    const int maxBubble = qMax(180, static_cast<int>(available * 0.72));
-
-    QFont bodyFont = option.font;
-    QFont metaFont = option.font;
-    metaFont.setPointSizeF(qMax(7.0, option.font.pointSizeF() - 1.5));
-
-    const QFontMetrics bodyMetrics(bodyFont);
-    const QFontMetrics metaMetrics(metaFont);
-
-    const QString primary = isFile
-        ? QStringLiteral("📎 ") + filename
-        : body;
-    const QString secondary =
-        isFile ? QStringLiteral("%1 · %2").arg(humanSize(size),
-                                               fileStatus(message))
-               : QString();
-
-    const int primaryWidth = bodyMetrics.boundingRect(
-        QRect(0, 0, maxBubble, 10000), Qt::TextWordWrap, primary).width();
-    const int secondaryWidth = secondary.isEmpty()
-        ? 0
-        : metaMetrics.horizontalAdvance(secondary);
-    const int bubbleWidth =
-        qMin(maxBubble, qMax(primaryWidth, secondaryWidth) + 2 * kPadding);
-
-    const int primaryHeight = bodyMetrics.boundingRect(
-        QRect(0, 0, bubbleWidth - 2 * kPadding, 10000),
-        Qt::TextWordWrap, primary).height();
-    const int metaHeight = metaMetrics.height();
-    const int secondaryHeight =
-        secondary.isEmpty() ? 0 : metaMetrics.height() + 2;
-
-    const int bubbleHeight = metaHeight + 2 + primaryHeight
-        + secondaryHeight + 2 * kPadding;
-
-    const int x = own ? option.rect.right() - kMargin - bubbleWidth
+    const int x = own ? option.rect.right() - kMargin - geometry.bubbleWidth
                       : option.rect.left() + kMargin;
     const int y = option.rect.top() + kSpacing;
 
-    const QRect bubble(x, y,
-                       bubbleWidth + 2 * kPadding,
-                       bubbleHeight + kPadding);
-    const QRect content(x + kPadding, y + kPadding,
-                        bubbleWidth, bubbleHeight);
+    const QRect bubble(x, y, geometry.bubbleWidth, geometry.bubbleHeight);
 
     QColor background = own ? QColor(0xd8, 0xf0, 0xc8)
                             : QColor(0xff, 0xff, 0xff);
     QColor border = own ? QColor(0xb9, 0xdd, 0xa6)
                         : QColor(0xdc, 0xdf, 0xe3);
-    if (isFile && message.file.status == QLatin1String("failed")) {
+    if (message.isFile
+        && message.file.status == QLatin1String("failed")) {
         background = QColor(0xfd, 0xe7, 0xe6);
         border = QColor(0xf0, 0xb8, 0xb4);
     }
@@ -260,45 +356,34 @@ void MessageDelegate::paint(QPainter* painter,
     painter->setBrush(background);
     painter->drawRoundedRect(bubble, 8, 8);
 
-    // Строка метаданных: имя и время.
-    QString meta = own ? QStringLiteral("Вы") : m_peerName;
-    meta += QStringLiteral(" · ") + timeText(sentAt);
-    if (own) {
-        if (read) {
-            meta += QStringLiteral("  ✓✓");
-        } else if (delivered) {
-            meta += QStringLiteral("  ✓");
-        } else {
-            meta += QStringLiteral("  🕓");
-        }
-    }
+    const int contentLeft = x + kPadding;
+    const int contentTop = y + kPadding;
+    const int contentWidth = bubble.width() - 2 * kPadding;
 
-    painter->setFont(metaFont);
+    // Строка метаданных: имя, время, галочки. Если не влезает — эллипсис.
+    const QFontMetrics metaMetrics(geometry.meta_font);
+    const QString meta = metaMetrics.elidedText(geometry.meta,
+                                                Qt::ElideRight,
+                                                contentWidth);
+    painter->setFont(geometry.meta_font);
     painter->setPen(QColor(0x6b, 0x72, 0x80));
-    painter->drawText(
-        QRect(content.left(), content.top(), content.width(), metaHeight),
-        Qt::AlignLeft | Qt::AlignVCenter, meta);
+    painter->drawText(QRect(contentLeft, contentTop, contentWidth,
+                            geometry.metaHeight),
+                      Qt::AlignLeft | Qt::AlignVCenter, meta);
 
-    painter->setFont(bodyFont);
+    painter->setFont(geometry.primary_font);
     painter->setPen(QColor(0x1d, 0x1f, 0x24));
-    const QRect textRect(content.left(),
-                         content.top() + metaHeight + 2,
-                         content.width(), primaryHeight);
-    if (isFile) {
-        QFont bold = bodyFont;
-        bold.setBold(true);
-        painter->setFont(bold);
-    }
-    painter->drawText(textRect, Qt::TextWordWrap | Qt::AlignLeft
-                                    | Qt::AlignTop, primary);
+    const int primaryTop = contentTop + geometry.metaHeight + 2;
+    drawWrapped(painter, geometry.primary, geometry.primary_font,
+                contentWidth, QPoint(contentLeft, primaryTop));
 
-    if (!secondary.isEmpty()) {
-        painter->setFont(metaFont);
+    if (!geometry.secondary.isEmpty()) {
+        painter->setFont(geometry.meta_font);
         painter->setPen(QColor(0x5c, 0x63, 0x70));
-        painter->drawText(
-            QRect(content.left(), textRect.bottom() + 2, content.width(),
-                  secondaryHeight),
-            Qt::AlignLeft | Qt::AlignTop, secondary);
+        const int secondaryTop =
+            primaryTop + geometry.primaryHeight + 2;
+        drawWrapped(painter, geometry.secondary, geometry.meta_font,
+                    contentWidth, QPoint(contentLeft, secondaryTop));
     }
 
     painter->restore();
@@ -312,6 +397,7 @@ ChatWindow::ChatWindow(qint64 selfUin, qint64 peerUin, const QString& title,
 {
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowTitle(title);
+    setMinimumSize(360, 320);
     resize(760, 620);
 
     m_model = new ChatModel(this);
@@ -340,7 +426,9 @@ ChatWindow::ChatWindow(qint64 selfUin, qint64 peerUin, const QString& title,
     m_view->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_view->setUniformItemSizes(false);
     m_view->setWordWrap(true);
-    m_view->setSpacing(2);
+    // Отступы между пузырями задаёт делегат; spacing списка добавил бы
+    // горизонтальную прокрутку шириной ровно в эти отступы.
+    m_view->setSpacing(0);
 
     m_banner = new QLabel(this);
     m_banner->setVisible(false);

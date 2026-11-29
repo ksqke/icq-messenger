@@ -136,6 +136,20 @@ add_test(NAME tst_client_link COMMAND tst_client_link)
 set_tests_properties(tst_client_link PROPERTIES TIMEOUT 30
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+qt_add_executable(tst_chat_layout
+    tst_chat_layout.cpp
+)
+
+target_link_libraries(tst_chat_layout
+    PRIVATE
+        icq_client_core
+        Qt6::Test
+)
+
+add_test(NAME tst_chat_layout COMMAND tst_chat_layout)
+set_tests_properties(tst_chat_layout PROPERTIES TIMEOUT 30
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 qt_add_executable(tst_client_gui
     tst_client_gui.cpp
 )

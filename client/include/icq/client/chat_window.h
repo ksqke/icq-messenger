@@ -32,9 +32,6 @@ public:
     void setPeerName(const QString& name) { m_peerName = name; }
 
 private:
-    QSize measure(const QStyleOptionViewItem& option,
-                  const QModelIndex& index) const;
-
     qint64 m_selfUin = 0;
     QString m_peerName;
 };
