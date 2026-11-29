@@ -277,9 +277,10 @@ BubbleGeometry computeBubble(const QStyleOptionViewItem& option,
 
     // Пузырь не может быть уже строки с именем и временем, иначе она
     // обрезается; и не шире допустимого максимума.
+    // +4 px запаса: эмодзи и жирные глифы могут быть шире расчётной ширины.
     geometry.contentWidth = qMin(
         maxContentWidth,
-        qMax(natural, qMax(metaWidth, secondaryWidth)));
+        qMax(natural, qMax(metaWidth, secondaryWidth)) + 4);
 
     geometry.metaHeight = metaMetrics.height();
     geometry.primaryHeight = qMax(
